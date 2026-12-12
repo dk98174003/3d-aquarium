@@ -41,7 +41,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 //
 // Everything is generated in code: bodies from scaled spheres, fins from
 // triangle fans, colouring via per-vertex colours, motion via boids +
-// wandering steering, plus a feeding system with sinking pellets.
+// wandering steering, plus a feeding system with sinking pellets and a
+// handful of fish wearing tiny procedural hats ("små kapper").
 // Model convention: nose points toward +Z, tail toward -Z.
 // The only dependency is the shared three.js module provided by index.html.
 
@@ -55,6 +56,8 @@ function createFishSystem(scene) {
   const PELLET_MAX = 36;
   const PELLET_SINK = 1.2;       // units per second
   const FOOD_EXPIRY = 30;        // seconds
+  const PITCH_LIM = 0.42;        // max |dir.y| when orienting (~25° pitch)
+  const SAND_CLEAR = 1.55;       // fish centres never go below this (sand peaks ≈1.03)
 
   // ------------------------------------------------------------------ helpers
   function rand(a, b) { return a + Math.random() * (b - a); }
@@ -104,6 +107,81 @@ function createFishSystem(scene) {
     return geo;
   }
 
+  // Per-FACE (centroid) colours: pattern edges stay crisp. Per-vertex colour
+  // interpolation across a coarse sphere smears bands/stripes into blurs.
+  function paintFlat(geo, fn) {
+    const p = geo.attributes.position;
+    const c = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i += 3) {
+      const cx = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3;
+      const cy = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;
+      const cz = (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3;
+      const rgb = fn(cx, cy, cz);
+      for (let k = 0; k < 3; k++) {
+        c[(i + k) * 3] = rgb[0]; c[(i + k) * 3 + 1] = rgb[1]; c[(i + k) * 3 + 2] = rgb[2];
+      }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(c, 3));
+    return geo;
+  }
+
+  // Per-vertex colours WITH alpha (itemSize 4) — used for translucent fins.
+  function paint4(geo, fn) {
+    const p = geo.attributes.position;
+    const c = new Float32Array(p.count * 4);
+    for (let i = 0; i < p.count; i++) {
+      const rgba = fn(p.getX(i), p.getY(i), p.getZ(i));
+      c[i * 4] = rgba[0]; c[i * 4 + 1] = rgba[1]; c[i * 4 + 2] = rgba[2];
+      c[i * 4 + 3] = rgba.length > 3 ? rgba[3] : 1;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(c, 4));
+    return geo;
+  }
+
+  // Countershading: darker back, lighter belly — the classic fish look.
+  // Applied to the body geometry BEFORE eyes/fins are merged in.
+  function countershade(geo, by, opts) {
+    const o = opts || {};
+    const bs = o.bs !== undefined ? o.bs : 0.5;
+    const ks = o.ks !== undefined ? o.ks : 0.42;
+    const belly = o.belly || [0.92, 0.95, 1.0];
+    const back = o.back || [0.06, 0.11, 0.19];
+    const col = geo.attributes.color, p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const v = THREE.MathUtils.clamp(p.getY(i) / by, -1, 1);
+      let r = col.getX(i), g = col.getY(i), b = col.getZ(i);
+      if (v < 0) {
+        const t = Math.pow(-v, 1.15) * bs;
+        r += (belly[0] - r) * t; g += (belly[1] - g) * t; b += (belly[2] - b) * t;
+      } else {
+        const t = Math.pow(v, 1.3) * ks;
+        r += (back[0] - r) * t; g += (back[1] - g) * t; b += (back[2] - b) * t;
+      }
+      col.setXYZ(i, r, g, b);
+    }
+    col.needsUpdate = true;
+    return geo;
+  }
+
+  // Fake wet sheen without an envMap: brighten a band along the flanks
+  // (vertices whose normals point sideways, not up/down).
+  function sheenStreak(geo, strength) {
+    if (!(strength > 0)) return geo;
+    const n = geo.attributes.normal, col = geo.attributes.color, p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const nx = Math.abs(n.getX(i)), ny = Math.abs(n.getY(i));
+      const t = strength * Math.max(0, (nx - 0.55) / 0.45) * Math.max(0, 1 - ny * 2.0);
+      if (t <= 0) continue;
+      const k = 1 + t;
+      col.setXYZ(i,
+        Math.min(1, col.getX(i) * k),
+        Math.min(1, col.getY(i) * k),
+        Math.min(1, col.getZ(i) * k));
+    }
+    col.needsUpdate = true;
+    return geo;
+  }
+
   // Fin shapes are triangle lists in the YZ plane (x = 0).
   function fanTris(pts) { // pts: [[z, y], ...], fanned from pts[0]
     const tris = [];
@@ -127,10 +205,12 @@ function createFishSystem(scene) {
   }
 
   function forkTail(L, H) {
+    // Triples are [x, y, z]: the fork extends backwards (-Z) in the YZ plane,
+    // matching fanTris' convention so tailColor(z, …) and the yaw pivot work.
     return [
-      [[0, 0.1, 0], [-0.4 * L, 0.03, 0], [-0.88 * L, H, 0]],
-      [[0, -0.1, 0], [-0.88 * L, -H, 0], [-0.4 * L, -0.03, 0]],
-      [[0, 0.16, 0], [-0.52 * L, 0, 0], [0, -0.16, 0]],
+      [[0, 0.1, 0], [0, 0.03, -0.4 * L], [0, H, -0.88 * L]],
+      [[0, -0.1, 0], [0, -0.03, -0.4 * L], [0, -H, -0.88 * L]],
+      [[0, 0.16, 0], [0, 0, -0.52 * L], [0, -0.16, 0]],
     ];
   }
 
@@ -140,6 +220,19 @@ function createFishSystem(scene) {
       [-0.5 * L, 0.85 * H], [-0.92 * L, 0.5 * H], [-L, 0],
       [-0.92 * L, -0.5 * H], [-0.5 * L, -0.85 * H],
     ]);
+  }
+
+  // Long flowing veil tail: rounded fan with a gently scalloped trailing
+  // edge (guppy / angelfish). wob = radial waviness of the edge.
+  function veilTail(L, H, wob) {
+    const pts = [[0, 0]];
+    const N = 8;
+    for (let i = 0; i <= N; i++) {
+      const a = -1.25 + (2.5 * i) / N;
+      const r = 1 + wob * Math.sin(i * 2.3 + 0.7);
+      pts.push([-Math.cos(a) * L * r, Math.sin(a) * H * r]);
+    }
+    return fanTris(pts);
   }
 
   function doubleTail(L, H) { // flowing two-lobed tail (koi)
@@ -153,145 +246,224 @@ function createFishSystem(scene) {
   }
 
   // Merge painted, non-indexed parts into a single geometry (one draw call).
+  // Handles both itemSize-3 (opaque) and itemSize-4 (alpha) colour attributes.
   function mergeParts(parts) {
+    const itemSize = parts[0].attributes.color.itemSize;
     let n = 0;
     for (const g of parts) n += g.attributes.position.count;
     const pos = new Float32Array(n * 3);
     const nor = new Float32Array(n * 3);
-    const col = new Float32Array(n * 3);
+    const col = new Float32Array(n * itemSize);
     let o = 0;
     for (const g of parts) {
       const c = g.attributes.position.count;
       pos.set(g.attributes.position.array.subarray(0, c * 3), o * 3);
       nor.set(g.attributes.normal.array.subarray(0, c * 3), o * 3);
-      col.set(g.attributes.color.array.subarray(0, c * 3), o * 3);
+      col.set(g.attributes.color.array.subarray(0, c * itemSize), o * itemSize);
       o += c;
     }
     const out = new THREE.BufferGeometry();
     out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-    out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    out.setAttribute('color', new THREE.BufferAttribute(col, itemSize));
     return out;
+  }
+
+  // Paint a fan-fin geometry: species colour + alpha fading toward the
+  // fin tip (distance from the fan root), for translucent edges.
+  function paintFin(geo, colorFn, pts, fade) {
+    const z0 = pts[0][0], y0 = pts[0][1];
+    let maxD = 1e-6;
+    for (let i = 1; i < pts.length; i++) {
+      const d = Math.hypot(pts[i][0] - z0, pts[i][1] - y0);
+      if (d > maxD) maxD = d;
+    }
+    const isFn = typeof colorFn === 'function';
+    paint4(geo, (x, y, z) => {
+      const c = isFn ? colorFn(x, y, z) : colorFn;
+      const d = Math.hypot(z - z0, y - y0);
+      const a = THREE.MathUtils.clamp(1 - fade * (d / maxD), 0.55, 1);
+      return [c[0], c[1], c[2], a];
+    });
+    return geo;
+  }
+
+  // Detailed eyes merged into the body geometry: coloured iris ball,
+  // dark pupil, bright specular glint.
+  function buildEyes(cfg) {
+    const parts = [];
+    const iris = cfg.iris || [0.85, 0.88, 0.92];
+    for (const s of [-1, 1]) {
+      const ex = s * cfg.bx * 0.78, ey = cfg.by * 0.22, ez = cfg.bz * 0.55;
+      const n = new THREE.Vector3(s * 0.82, 0.32, 0.52).normalize();
+      const ball = new THREE.SphereGeometry(cfg.eyeR, 7, 6).toNonIndexed();
+      ball.translate(ex, ey, ez);
+      paint(ball, () => iris);
+      const pupil = new THREE.SphereGeometry(cfg.eyeR * 0.68, 6, 5).toNonIndexed();
+      pupil.translate(ex + n.x * cfg.eyeR * 0.55, ey + n.y * cfg.eyeR * 0.55, ez + n.z * cfg.eyeR * 0.55);
+      paint(pupil, () => [0.015, 0.015, 0.022]);
+      const glint = new THREE.SphereGeometry(cfg.eyeR * 0.32, 5, 4).toNonIndexed();
+      glint.translate(ex + n.x * cfg.eyeR * 0.88, ey + n.y * cfg.eyeR * 0.88 + cfg.eyeR * 0.22, ez + n.z * cfg.eyeR * 0.88);
+      paint(glint, () => [1, 1, 1]);
+      parts.push(ball, pupil, glint);
+    }
+    return parts;
   }
 
   // ------------------------------------------------------------- species
   // bx/by/bz = body half-extents, color(x,y,z) = body vertex colour,
   // dorsal/anal = fan points [z,y], tailTris/tailColor, pec = pectoral fin.
   // school: 'tight' | 'loose' | null (wander), quota = default population.
+  // shade = {bs, ks, belly, back} countershading, sheen = flank streak,
+  // tailFade = tail-tip transparency, iris = eye colour.
   const SPECCFG = [
-    { // 1. neon tetra — small, electric blue stripe, red belly, fast tight school
-      bx: 0.32, by: 0.5, bz: 1.25, eyeR: 0.09,
+    { // 1. neon tetra — electric blue stripe, red rear, silver body
+      bx: 0.32, by: 0.5, bz: 1.25, eyeR: 0.1,
       color(x, y, z) {
         const u = z / 1.25, v = y / 0.5, w = Math.abs(x) / 0.32;
-        if (w > 0.4 && v > 0.0 && v < 0.62) return [0.05, 0.75, 1.0];
-        if (w > 0.35 && v <= 0.0 && v > -0.78 && u < 0.6 && u > -0.25) return [0.95, 0.17, 0.1];
-        if (v < -0.55) return [0.88, 0.9, 0.94];
-        return [0.72, 0.8, 0.88];
+        if (w > 0.3 && u > -0.9 && u < 0.95 && Math.abs(v - 0.15) < 0.2) {
+          return hsl(0.56 + 0.05 * Math.sin(u * 5.0), 0.95, 0.55); // iridescent stripe
+        }
+        if (w > 0.25 && u < 0.2 && u > -0.9 && v < -0.02 && v > -0.75) return [0.95, 0.16, 0.1];
+        if (v < -0.55) return [0.88, 0.91, 0.96];
+        return [0.6, 0.68, 0.78];
       },
-      dorsal: [[0.45, 0.42], [-0.05, 0.75], [-0.55, 0.4]],
-      anal: [[0.15, -0.4], [-0.25, -0.62], [-0.6, -0.35]],
+      dorsal: [[0.45, 0.42], [-0.05, 0.75], [-0.55, 0.4]], dorsalColor: [0.72, 0.84, 0.95],
+      anal: [[0.15, -0.4], [-0.25, -0.62], [-0.6, -0.35]], analColor: [0.72, 0.84, 0.95],
       tailTris: forkTail(1.0, 0.55),
-      tailColor: (z) => (z < -0.45 ? [0.45, 0.68, 0.9] : [0.8, 0.86, 0.92]),
-      pecLen: 0.4, pecColor: [0.62, 0.78, 0.92],
-      rough: 0.35, metal: 0.3,
+      tailColor: (z) => (z < -0.45 ? [0.45, 0.68, 0.9] : [0.75, 0.82, 0.9]),
+      tailFade: 0.5,
+      pecLen: 0.4, pecColor: [0.7, 0.82, 0.95],
+      iris: [0.75, 0.85, 0.95],
+      rough: 0.3, metal: 0.35, sheen: 0.16,
+      shade: { bs: 0.4, ks: 0.35 },
       school: 'tight', cruise: 5.5, tailF: 10, tailA: 0.5, turnF: 9, quota: 8, y0: 6, y1: 28,
     },
-    { // 2. clownfish — orange with three white bands, black fin edges
-      bx: 0.42, by: 0.62, bz: 2.1, eyeR: 0.11,
+    { // 2. clownfish — crisp white bands rimmed in black
+      bx: 0.42, by: 0.62, bz: 2.1, eyeR: 0.12,
       color(x, y, z) {
         const u = z / 2.1;
-        if (Math.abs(u - 0.62) < 0.13 || Math.abs(u + 0.05) < 0.12 || Math.abs(u + 0.72) < 0.12) return [0.97, 0.97, 0.94];
+        for (const c of [0.62, -0.05, -0.72]) {
+          if (Math.abs(u - c) < 0.11) return [0.97, 0.97, 0.94]; // white band
+        }
         return [1.0, 0.42, 0.06];
       },
-      dorsal: [[0.7, 0.55], [0.0, 1.05], [-0.9, 0.5]], dorsalColor: [0.08, 0.07, 0.08],
-      anal: [[0.35, -0.5], [-0.2, -0.9], [-0.75, -0.45]], analColor: [0.08, 0.07, 0.08],
+      dorsal: [[0.7, 0.55], [0.0, 1.05], [-0.9, 0.5]], dorsalColor: [1.0, 0.52, 0.16],
+      anal: [[0.35, -0.5], [-0.2, -0.9], [-0.75, -0.45]], analColor: [1.0, 0.52, 0.16],
       tailTris: forkTail(1.15, 0.7),
-      tailColor: (z) => (z < -0.8 ? [0.95, 0.95, 0.92] : [0.1, 0.08, 0.09]),
-      pecLen: 0.5, pecColor: [0.12, 0.1, 0.11],
-      rough: 0.5, metal: 0.1,
+      tailColor: (z) => (z < -0.72 ? [0.96, 0.96, 0.93] : [1.0, 0.45, 0.08]),
+      tailFade: 0.45,
+      pecLen: 0.5, pecColor: [0.9, 0.9, 0.88],
+      iris: [0.16, 0.13, 0.12],
+      rough: 0.45, metal: 0.1, sheen: 0.1,
+      shade: { bs: 0.35, ks: 0.2, back: [0.5, 0.2, 0.06] },
       school: 'loose', cruise: 3.0, tailF: 8, tailA: 0.45, turnF: 6, quota: 4, y0: 6, y1: 26,
     },
-    { // 3. yellow tang — tall oval, flattened, vivid yellow
-      bx: 0.3, by: 1.5, bz: 1.9, eyeR: 0.12,
+    { // 3. yellow tang — vivid yellow, golden back, pale belly
+      bx: 0.3, by: 1.5, bz: 1.9, eyeR: 0.13,
       color(x, y, z) {
         const v = y / 1.5;
         if (v > 0.72) return [0.92, 0.72, 0.04];
-        if (v < -0.6) return [1.0, 0.9, 0.4];
-        return [1.0, 0.82, 0.05];
+        if (v < -0.6) return [1.0, 0.93, 0.5];
+        return [1.0, 0.83, 0.06];
       },
       dorsal: [[0.95, 1.3], [0.0, 1.95], [-1.15, 1.25]],
       anal: [[0.65, -1.25], [-0.2, -1.9], [-1.05, -1.2]],
       tailTris: fanTail(1.05, 0.5),
-      tailColor: (z) => (z < -0.75 ? [1.0, 0.93, 0.55] : [1.0, 0.84, 0.08]),
-      pecLen: 0.45, pecColor: [1.0, 0.86, 0.25],
-      rough: 0.45, metal: 0.1,
+      tailColor: (z) => (z < -0.75 ? [1.0, 0.94, 0.6] : [1.0, 0.85, 0.1]),
+      tailFade: 0.55,
+      pecLen: 0.45, pecColor: [1.0, 0.88, 0.3],
+      iris: [0.85, 0.8, 0.55],
+      rough: 0.4, metal: 0.12, sheen: 0.12,
+      shade: { bs: 0.4, ks: 0.35, back: [0.3, 0.22, 0.02] },
       school: 'loose', cruise: 3.4, tailF: 7, tailA: 0.4, turnF: 5, quota: 4, y0: 5, y1: 27,
     },
-    { // 4. blue tang — royal blue body, yellow tail
-      bx: 0.32, by: 1.35, bz: 2.05, eyeR: 0.12,
+    { // 4. blue tang — royal blue with black palette patch, yellow tail
+      bx: 0.32, by: 1.35, bz: 2.05, eyeR: 0.13,
       color(x, y, z) {
-        const v = y / 1.35, u = z / 2.05;
-        if (v > 0.65) return [0.16, 0.42, 1.0];
-        if (u < -0.6) return [0.07, 0.2, 0.75];
-        return [0.1, 0.3, 0.95];
+        const u = z / 2.05, v = y / 1.35;
+        let base;
+        if (v > 0.65) base = [0.16, 0.42, 1.0];
+        else if (u < -0.6) base = [0.07, 0.2, 0.75];
+        else base = [0.1, 0.3, 0.95];
+        // soft-edged black patch over the rear half ("palette" marking)
+        if (u < -0.05) {
+          const d = Math.hypot((u + 0.42) * 1.25, v);
+          const t = THREE.MathUtils.clamp((0.62 - d) * 2.2, 0, 1);
+          if (t > 0) return mix(base, [0.04, 0.05, 0.1], t);
+        }
+        return base;
       },
-      dorsal: [[0.9, 1.15], [0.0, 1.8], [-1.1, 1.1]],
-      anal: [[0.6, -1.1], [-0.2, -1.75], [-1.0, -1.05]],
+      dorsal: [[0.9, 1.15], [0.0, 1.8], [-1.1, 1.1]], dorsalColor: [1.0, 0.82, 0.15],
+      anal: [[0.6, -1.1], [-0.2, -1.75], [-1.0, -1.05]], analColor: [1.0, 0.82, 0.15],
       tailTris: fanTail(1.2, 0.55),
       tailColor: () => [1.0, 0.8, 0.08],
-      pecLen: 0.45, pecColor: [0.9, 0.75, 0.2],
-      rough: 0.4, metal: 0.15,
+      tailFade: 0.5,
+      pecLen: 0.45, pecColor: [0.95, 0.8, 0.25],
+      iris: [0.9, 0.85, 0.6],
+      rough: 0.35, metal: 0.2, sheen: 0.16,
+      shade: { bs: 0.35, ks: 0.45 },
       school: 'loose', cruise: 3.8, tailF: 7.5, tailA: 0.42, turnF: 5.5, quota: 4, y0: 5, y1: 27,
     },
-    { // 5. angelfish — tall disc, silver/gold, vertical stripes, long fins, slow
-      bx: 0.26, by: 1.5, bz: 1.5, eyeR: 0.11,
+    { // 5. angelfish — tall disc, silver/gold, crisp stripes, long veils
+      bx: 0.26, by: 1.5, bz: 1.5, eyeR: 0.12,
       color(x, y, z) {
         const u = z / 1.5, v = y / 1.5;
-        if (Math.abs(u + 0.55) < 0.09 || Math.abs(u - 0.05) < 0.08 || Math.abs(u - 0.6) < 0.09) return [0.16, 0.13, 0.18];
+        if (Math.abs(u + 0.55) < 0.085 || Math.abs(u - 0.05) < 0.075 || Math.abs(u - 0.6) < 0.085) return [0.16, 0.13, 0.18];
         if (v > 0.4) return mix([0.85, 0.87, 0.92], [1.0, 0.8, 0.4], Math.min(1, (v - 0.4) * 1.8));
         if (v < -0.5) return [0.95, 0.95, 0.97];
         return [0.82, 0.85, 0.9];
       },
-      dorsal: [[0.7, 1.3], [-0.1, 2.8], [-1.1, 1.25]],
-      anal: [[0.5, -1.25], [-0.15, -2.6], [-1.0, -1.2]],
-      tailTris: fanTail(0.85, 0.5),
-      tailColor: () => [0.85, 0.86, 0.9],
-      pecLen: 0.7, pecColor: [0.92, 0.92, 0.94],
-      rough: 0.3, metal: 0.4,
+      dorsal: [[0.7, 1.3], [-0.1, 3.8], [-1.3, 1.2]], dorsalColor: [0.92, 0.9, 0.85],
+      anal: [[0.5, -1.25], [-0.15, -3.5], [-1.1, -1.15]], analColor: [0.92, 0.9, 0.85],
+      tailTris: veilTail(1.5, 0.75, 0.12),
+      tailColor: (z) => mix([0.85, 0.86, 0.9], [1.0, 0.9, 0.7], THREE.MathUtils.clamp(-z * 0.4, 0, 0.5)),
+      tailFade: 0.45,
+      pecLen: 0.8, pecColor: [0.92, 0.92, 0.94],
+      iris: [0.9, 0.75, 0.5],
+      rough: 0.28, metal: 0.45, sheen: 0.18,
+      shade: { bs: 0.3, ks: 0.3 },
       school: null, cruise: 1.8, tailF: 5, tailA: 0.35, turnF: 2.5, quota: 3, y0: 7, y1: 27,
     },
-    { // 6. guppy — iridescent multi-colour body with a big fan tail
-      bx: 0.3, by: 0.42, bz: 0.95, eyeR: 0.08,
+    { // 6. guppy — iridescent body, huge flowing veil tail
+      bx: 0.3, by: 0.42, bz: 0.95, eyeR: 0.09,
       color(x, y, z) {
         const u = z / 0.95, v = y / 0.42;
         return hsl(u * 0.45 - v * 0.2 + 0.55, 0.85, 0.55);
       },
       dorsal: [[0.25, 0.4], [-0.15, 0.62], [-0.5, 0.38]],
-      tailTris: fanTail(1.9, 1.05),
+      tailTris: veilTail(2.2, 1.15, 0.12),
       tailColor: (z, y) => hsl(-z * 0.3 + y * 0.15 + 0.05, 0.9, 0.6),
-      pecLen: 0.3, pecColor: [1.0, 0.75, 0.3],
-      rough: 0.25, metal: 0.55,
+      tailFade: 0.5,
+      pecLen: 0.3, pecColor: [1.0, 0.78, 0.35],
+      iris: [0.9, 0.85, 0.6],
+      rough: 0.22, metal: 0.6, sheen: 0.2,
+      shade: { bs: 0.3, ks: 0.25 },
       school: 'loose', cruise: 3.0, tailF: 9, tailA: 0.5, turnF: 7, quota: 6, y0: 5, y1: 28,
     },
-    { // 7. koi — orange/white patches, flowing double tail, slow wanderer
-      bx: 0.85, by: 1.35, bz: 3.9, eyeR: 0.16,
+    { // 7. koi — white with orange/black patches, flowing double tail
+      bx: 0.85, by: 1.35, bz: 3.9, eyeR: 0.17,
       color(x, y, z) {
-        const n = Math.sin(x * 1.9 + 1.3) * Math.sin(y * 2.6 + 0.7) * Math.sin(z * 1.2 + 2.1)
-          + 0.35 * Math.sin(z * 3.1 + y * 1.5);
-        if (n > 0.42) return [1.0, 0.45, 0.08];
-        if (n < -0.62) return [0.2, 0.16, 0.16];
-        return [0.96, 0.93, 0.88];
+        const n = 0.62 * Math.sin(x * 1.15 + 1.3) * Math.sin(y * 1.35 + 0.7)
+          + 0.55 * Math.sin(z * 0.95 + 2.1 + y * 0.35)
+          + 0.3 * Math.sin((x * 0.7 + z) * 1.6 + 0.9);
+        if (n > 0.5) return [1.0, 0.45, 0.08];      // orange patch
+        if (n < -0.8) return [0.17, 0.14, 0.15];    // rare black patch
+        return [0.97, 0.94, 0.88];                  // white
       },
       dorsal: [[1.2, 1.2], [0.0, 1.75], [-1.4, 1.15]], dorsalColor: [0.25, 0.2, 0.2],
-      anal: [[0.9, -1.15], [0.0, -1.6], [-0.9, -1.1]],
+      anal: [[0.9, -1.15], [0.0, -1.6], [-0.9, -1.1]], analColor: [0.98, 0.78, 0.55],
       tailTris: doubleTail(2.9, 1.15),
       tailColor: (z, y) => (Math.sin(z * 2.2 + y * 2.7) > 0 ? [1.0, 0.5, 0.12] : [0.97, 0.94, 0.88]),
-      pecLen: 0.9, pecColor: [1.0, 0.62, 0.3],
-      rough: 0.45, metal: 0.15,
+      tailFade: 0.5,
+      pecLen: 0.9, pecColor: [1.0, 0.68, 0.4],
+      iris: [0.95, 0.8, 0.4],
+      rough: 0.4, metal: 0.18, sheen: 0.14,
+      shade: { bs: 0.35, ks: 0.3 },
       school: null, cruise: 2.2, tailF: 4.5, tailA: 0.35, turnF: 2.5, quota: 4, y0: 4, y1: 24,
     },
-    { // 8. cory catfish — bottom dweller patrolling near the sand
-      bx: 0.62, by: 0.55, bz: 1.15, eyeR: 0.08,
+    { // 8. cory catfish — bottom dweller, speckled, keeps clear of the sand
+      bx: 0.62, by: 0.55, bz: 1.15, eyeR: 0.09,
       color(x, y, z) {
         const v = y / 0.55;
         if (Math.sin(x * 11) * Math.sin(y * 9 + 2) * Math.sin(z * 10 + 1) > 0.55) return [0.4, 0.32, 0.24];
@@ -301,38 +473,34 @@ function createFishSystem(scene) {
       dorsal: [[0.3, 0.5], [-0.1, 0.95], [-0.5, 0.45]],
       tailTris: fanTail(0.7, 0.45),
       tailColor: () => [0.6, 0.5, 0.35],
-      pecLen: 0.4, pecColor: [0.7, 0.6, 0.45],
-      rough: 0.7, metal: 0.05,
-      school: 'loose', cruise: 2.2, tailF: 8, tailA: 0.45, turnF: 5, quota: 3, y0: 1.7, y1: 3.0,
+      tailFade: 0.45,
+      pecLen: 0.4, pecColor: [0.75, 0.65, 0.5],
+      iris: [0.8, 0.75, 0.6],
+      rough: 0.7, metal: 0.05, sheen: 0.06,
+      shade: { bs: 0.45, ks: 0.35 },
+      school: 'loose', cruise: 2.2, tailF: 8, tailA: 0.45, turnF: 5, quota: 3, y0: 2.2, y1: 3.6,
+      barbels: true,
     },
   ];
 
   // Build one shared template per species: merged body geometry + tail pivot
   // + mirrored pectoral fins. Individuals are clones (shared geo/material).
   function makeSpecies(cfg) {
-    const parts = [];
-
-    const body = new THREE.SphereGeometry(1, 16, 12).toNonIndexed();
+    // --- opaque body: shaded sphere + detailed eyes
+    const body = new THREE.SphereGeometry(1, 24, 18).toNonIndexed();
     scaleBody(body, cfg.bx, cfg.by, cfg.bz);
-    paint(body, cfg.color);
-    parts.push(body);
-
-    for (const s of [-1, 1]) { // eyes, merged into the body geometry
-      const e = new THREE.SphereGeometry(cfg.eyeR, 6, 5).toNonIndexed();
-      e.translate(s * cfg.bx * 0.78, cfg.by * 0.22, cfg.bz * 0.55);
-      paint(e, () => [0.02, 0.02, 0.03]);
-      parts.push(e);
-    }
-
-    if (cfg.dorsal) {
-      const d = trisGeo(fanTris(cfg.dorsal));
-      paint(d, cfg.dorsalColor || cfg.color);
-      parts.push(d);
-    }
-    if (cfg.anal) {
-      const a = trisGeo(fanTris(cfg.anal));
-      paint(a, cfg.analColor || cfg.color);
-      parts.push(a);
+    paintFlat(body, cfg.color);
+    countershade(body, cfg.by, cfg.shade);
+    sheenStreak(body, cfg.sheen !== undefined ? cfg.sheen : 0.1);
+    const parts = [body, ...buildEyes(cfg)];
+    if (cfg.barbels) { // cory catfish: two whisker cones from the snout
+      for (const s of [-1, 1]) {
+        const b = new THREE.ConeGeometry(0.05, 0.55, 4).toNonIndexed();
+        b.rotateX(2.2); // point forward + down
+        b.translate(s * 0.22, -cfg.by * 0.55, cfg.bz * 0.92);
+        paint(b, () => [0.5, 0.42, 0.3]);
+        parts.push(b);
+      }
     }
 
     const mat = new THREE.MeshStandardMaterial({
@@ -340,6 +508,15 @@ function createFishSystem(scene) {
       roughness: cfg.rough,
       metalness: cfg.metal,
       side: THREE.DoubleSide,
+    });
+    // translucent fins: vertex alpha, no depth write so they blend cleanly
+    const finMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: Math.min(0.9, cfg.rough + 0.15),
+      metalness: cfg.metal * 0.5,
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
     });
     const geos = [];
 
@@ -350,36 +527,133 @@ function createFishSystem(scene) {
     bodyMesh.name = 'body';
     root.add(bodyMesh);
 
+    // --- dorsal + anal fins on one translucent mesh (they yaw with the body)
+    const finParts = [];
+    if (cfg.dorsal) {
+      const d = trisGeo(fanTris(cfg.dorsal));
+      paintFin(d, cfg.dorsalColor || cfg.color, cfg.dorsal, 0.55);
+      finParts.push(d);
+    }
+    if (cfg.anal) {
+      const a = trisGeo(fanTris(cfg.anal));
+      paintFin(a, cfg.analColor || cfg.color, cfg.anal, 0.55);
+      finParts.push(a);
+    }
+    if (finParts.length) {
+      const fg = mergeParts(finParts);
+      geos.push(fg);
+      const fm = new THREE.Mesh(fg, finMat);
+      fm.name = 'fins';
+      root.add(fm);
+    }
+
     if (cfg.tailTris) { // tail on its own pivot so it can yaw
       const tg = trisGeo(cfg.tailTris);
-      paint(tg, (x, y, z) => cfg.tailColor(z, y));
+      tg.computeBoundingBox();
+      const L = Math.max(0.001, -tg.boundingBox.min.z);
+      const fade = cfg.tailFade !== undefined ? cfg.tailFade : 0.5;
+      paint4(tg, (x, y, z) => {
+        const c = cfg.tailColor(z, y);
+        const a = THREE.MathUtils.clamp(1 - (fade * -z) / L, 0.5, 1);
+        return [c[0], c[1], c[2], a];
+      });
       geos.push(tg);
       const pivot = new THREE.Group();
       pivot.name = 'tail';
-      pivot.position.z = -cfg.bz * 0.88;
-      pivot.add(new THREE.Mesh(tg, mat));
+      pivot.position.z = -cfg.bz * 0.8; // root tucked inside the body taper
+      pivot.add(new THREE.Mesh(tg, finMat));
       root.add(pivot);
     }
 
     if (cfg.pecLen) { // pectoral fins: mirrored pair sharing one geometry
       const pg = trisGeo(pecTris(cfg.pecLen));
-      paint(pg, () => cfg.pecColor);
+      paint4(pg, (x, y, z) => {
+        const d = Math.min(1, Math.hypot(x, z) / cfg.pecLen);
+        return [cfg.pecColor[0], cfg.pecColor[1], cfg.pecColor[2],
+          THREE.MathUtils.clamp(1 - 0.35 * d, 0.55, 1)];
+      });
       geos.push(pg);
-      const pecR = new THREE.Mesh(pg, mat);
+      const pecR = new THREE.Mesh(pg, finMat);
       pecR.name = 'pecR';
       pecR.position.set(cfg.bx * 0.75, -cfg.by * 0.1, cfg.bz * 0.2);
-      const pecL = new THREE.Mesh(pg, mat);
+      const pecL = new THREE.Mesh(pg, finMat);
       pecL.name = 'pecL';
       pecL.scale.x = -1;
       pecL.position.set(-cfg.bx * 0.75, -cfg.by * 0.1, cfg.bz * 0.2);
       root.add(pecR, pecL);
     }
 
-    return { cfg, root, mat, geos };
+    return { cfg, root, mat, finMat, geos };
   }
 
   const species = SPECCFG.map(makeSpecies);
   const schoolLists = species.map((sp) => (sp.cfg.school ? [] : null));
+
+  // ------------------------------------------------------------------ hats
+  // Tiny procedural hats ("små kapper"): mini top hat, party cone, sailor
+  // cap. Shared geometries + one material; cloned meshes parented to the
+  // fish root so they follow orientation and bob with the swim motion.
+  const hatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.3 });
+
+  function buildHats() {
+    const defs = [];
+    { // mini top hat
+      const brim = new THREE.CylinderGeometry(0.5, 0.56, 0.07, 14).toNonIndexed();
+      brim.translate(0, 0.035, 0);
+      paint(brim, () => [0.1, 0.1, 0.12]);
+      const crown = new THREE.CylinderGeometry(0.36, 0.41, 0.6, 14).toNonIndexed();
+      crown.translate(0, 0.37, 0);
+      paint(crown, (x, y, z) => mix([0.14, 0.14, 0.17], [0.05, 0.05, 0.07],
+        THREE.MathUtils.clamp((y - 0.07) / 0.6, 0, 1)));
+      const band = new THREE.CylinderGeometry(0.425, 0.425, 0.13, 14).toNonIndexed();
+      band.translate(0, 0.135, 0);
+      paint(band, () => [0.78, 0.14, 0.2]);
+      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67 });
+    }
+    { // party cone with pompom (height segments + flat facets = real stripes)
+      const cone = new THREE.ConeGeometry(0.42, 0.82, 12, 6).toNonIndexed();
+      cone.translate(0, 0.41, 0);
+      paintFlat(cone, (x, y, z) => {
+        if (y > 0.7) return [1.0, 0.85, 0.25];
+        return Math.floor(y / 0.15) % 2 ? [0.95, 0.3, 0.55] : [0.25, 0.8, 0.9];
+      });
+      const pom = new THREE.SphereGeometry(0.13, 8, 6).toNonIndexed();
+      pom.translate(0, 0.88, 0);
+      paint(pom, () => [1, 0.85, 0.25]);
+      defs.push({ geo: mergeParts([cone, pom]), h: 1.0 });
+    }
+    { // sailor cap
+      const dome = new THREE.SphereGeometry(0.46, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).toNonIndexed();
+      dome.scale(1, 0.62, 1);
+      dome.translate(0, 0.02, 0);
+      paint(dome, () => [0.95, 0.96, 0.98]);
+      const band = new THREE.CylinderGeometry(0.47, 0.47, 0.1, 12).toNonIndexed();
+      band.translate(0, 0.05, 0);
+      paint(band, () => [0.13, 0.2, 0.5]);
+      defs.push({ geo: mergeParts([dome, band]), h: 0.31 });
+    }
+    return defs;
+  }
+
+  const hatTypes = buildHats();
+
+  function addHat(f, hatIdx) {
+    const cfg = species[f.si].cfg;
+    const t = hatTypes[hatIdx];
+    const mesh = new THREE.Mesh(t.geo, hatMat);
+    // hat ≈ 16–22% of body length
+    const s = THREE.MathUtils.clamp((2 * cfg.bz) * rand(0.16, 0.22) / t.h, 0.3, 3.5);
+    mesh.scale.setScalar(s);
+    // perch on the head (just behind the eyes), base sunk into the body so
+    // it reads as worn rather than floating
+    const y0 = cfg.by * 0.78;
+    mesh.position.set(0, y0, cfg.bz * 0.58);
+    const tx = rand(-0.05, 0.1), tz = rand(-0.09, 0.09);
+    mesh.rotation.set(tx, rand(-0.3, 0.3), tz);
+    mesh.name = 'hat';
+    f.root.add(mesh);
+    f.hat = { mesh, y0, tx, tz, s, ph: rand(0, Math.PI * 2) };
+  }
 
   // ------------------------------------------------------------------ scene
   const group = new THREE.Group();
@@ -407,12 +681,14 @@ function createFishSystem(scene) {
       si,
       root,
       body: root.getObjectByName('body'),
+      fins: root.getObjectByName('fins'),
       tail: root.getObjectByName('tail'),
       pecL: root.getObjectByName('pecL'),
       pecR: root.getObjectByName('pecR'),
+      hat: null,
       pos: new THREE.Vector3(
         rand(SWIM.x0 + 2, SWIM.x1 - 2),
-        rand(cfg.y0 + 0.5, cfg.y1 - 0.5),
+        rand(Math.max(cfg.y0, SAND_CLEAR + 0.5), cfg.y1 - 0.5),
         rand(SWIM.z0 + 2, SWIM.z1 - 2),
       ),
       vel: new THREE.Vector3(),
@@ -430,8 +706,11 @@ function createFishSystem(scene) {
     pickTarget(f);
     root.position.copy(f.pos);
     root.scale.setScalar(rand(0.9, 1.12));
+    // orient with clamped pitch so nobody spawns lying at a weird angle
     dummy.position.copy(f.pos);
-    dummy.lookAt(tmpA.copy(f.pos).add(f.vel));
+    tmpB.copy(f.vel).normalize();
+    tmpB.y = THREE.MathUtils.clamp(tmpB.y, -PITCH_LIM, PITCH_LIM);
+    dummy.lookAt(tmpA.copy(f.pos).add(tmpB));
     root.quaternion.copy(dummy.quaternion);
     group.add(root);
     fishes.push(f);
@@ -440,6 +719,13 @@ function createFishSystem(scene) {
   // default population: 36 fish via per-species quotas
   for (let i = 0; i < species.length; i++) {
     for (let j = 0; j < species[i].cfg.quota; j++) spawnFish(i);
+  }
+
+  // hand-pick a handful of hat-wearers, spread across species and schools
+  const hatPlan = [[0, 0], [1, 1], [2, 2], [4, 0], [5, 1], [6, 2]]; // [species, hat]
+  for (const [si, hi] of hatPlan) {
+    const f = fishes.find((g) => g.si === si);
+    if (f) addHat(f, hi);
   }
 
   // ------------------------------------------------------------------- food
@@ -598,12 +884,18 @@ function createFishSystem(scene) {
     if (pos.z > SWIM.z1 - m) acc.z -= k * (pos.z - (SWIM.z1 - m));
     else if (pos.z < SWIM.z0 + m) acc.z += k * (SWIM.z0 + m - pos.z);
     const ym = Math.min(3, (cfg.y1 - cfg.y0) * 0.3);
+    const ymLo = Math.max(ym, 0.5); // firmer floor margin for bottom dwellers
     if (pos.y > cfg.y1 - ym) acc.y -= k * (pos.y - (cfg.y1 - ym));
-    else if (pos.y < cfg.y0 + ym) acc.y += k * (cfg.y0 + ym - pos.y);
+    else if (pos.y < cfg.y0 + ymLo) acc.y += k * (cfg.y0 + ymLo - pos.y);
 
     // integrate with per-fish speed limits
     clampLen(acc, 16);
     vel.addScaledVector(acc, dt);
+    // clamp the vertical component so fish glide gracefully instead of
+    // nose-diving / rocketing at odd diagonal angles
+    const vyMax = f.cruise * 0.55;
+    if (vel.y > vyMax) vel.y = vyMax;
+    else if (vel.y < -vyMax) vel.y = -vyMax;
     const maxS = f.cruise * (f.chase ? 1.85 : 1.3);
     const minS = f.cruise * 0.45;
     const s = vel.length();
@@ -615,23 +907,39 @@ function createFishSystem(scene) {
     pos.addScaledVector(vel, dt);
     pos.x = THREE.MathUtils.clamp(pos.x, SWIM.x0 - 0.5, SWIM.x1 + 0.5);
     pos.z = THREE.MathUtils.clamp(pos.z, SWIM.z0 - 0.5, SWIM.z1 + 0.5);
-    pos.y = THREE.MathUtils.clamp(pos.y, Math.max(0.8, cfg.y0 - 1), cfg.y1 + 1.5);
+    // keep every fish clear of the sand mounds (they peak at ≈1.03)
+    const floorY = Math.max(SAND_CLEAR, cfg.y0 - 0.45);
+    pos.y = THREE.MathUtils.clamp(pos.y, floorY, cfg.y1 + 1.5);
 
-    // render transform: gentle bob, smooth orientation, fin animation
+    // render transform: gentle bob, smooth orientation with clamped pitch
+    // and zero roll — fish never lie at odd diagonal angles
     const bob = Math.sin(t * f.bobF + f.bobPhase) * 0.14;
     f.root.position.set(pos.x, pos.y + bob, pos.z);
+    tmpB.copy(vel);
+    if (tmpB.lengthSq() < 1e-8) tmpB.set(0, 0, 1);
+    tmpB.normalize();
+    tmpB.y = THREE.MathUtils.clamp(tmpB.y, -PITCH_LIM, PITCH_LIM);
     dummy.position.copy(f.root.position);
-    dummy.lookAt(tmpB.copy(f.root.position).add(vel));
+    dummy.up.set(0, 1, 0);
+    dummy.lookAt(tmpC.copy(f.root.position).add(tmpB));
     f.root.quaternion.slerp(dummy.quaternion, 1 - Math.exp(-5 * dt));
 
     const spd = Math.min(1.6, Math.max(0.35, s / f.cruise));
     const sw = Math.sin(t * f.tailF + f.phase);
     if (f.tail) f.tail.rotation.y = sw * cfg.tailA * spd;       // tail yaw
     if (f.body) f.body.rotation.y = -sw * cfg.tailA * spd * 0.3; // opposite body yaw
+    if (f.fins) f.fins.rotation.y = f.body ? f.body.rotation.y : 0;
     if (f.pecR) {                                                // pectoral flutter
       const fl = Math.sin(t * f.tailF * 0.8 + f.phase * 2.1) * 0.4;
       f.pecR.rotation.z = fl;
       f.pecL.rotation.z = -fl;
+    }
+    // hats bob and wobble gently with the swim motion
+    if (f.hat) {
+      const h = f.hat;
+      h.mesh.position.y = h.y0 + Math.sin(t * 2.2 + h.ph) * 0.05 * h.s;
+      h.mesh.rotation.z = h.tz + Math.sin(t * 1.8 + h.ph * 1.3) * 0.05;
+      h.mesh.rotation.x = h.tx + Math.sin(t * 2.5 + h.ph) * 0.03;
     }
   }
 
@@ -667,7 +975,10 @@ function createFishSystem(scene) {
     for (const sp of species) {
       for (const g of sp.geos) g.dispose();
       sp.mat.dispose();
+      sp.finMat.dispose();
     }
+    for (const h of hatTypes) h.geo.dispose();
+    hatMat.dispose();
     pelletGeo.dispose();
     pelletMat.dispose();
     fishes.length = 0;
@@ -683,15 +994,17 @@ function createFishSystem(scene) {
     dispose,
   };
 }
-
 /* ===== environment.js ===== */
 
 /**
  * environment.js — procedural aquarium environment.
  *
  * Sand floor with gentle mounds, framed glass tank on a dark wooden cabinet,
- * rock clusters, driftwood, a half-buried terracotta amphora, shells, and four
- * swaying plant variants (tall grass, amazon sword, red bush, moss balls).
+ * rock clusters, driftwood, a half-buried terracotta amphora, shells, and a
+ * layered plant community: tall grass, amazon sword, broad-leaf rosettes,
+ * spiral-ribbon vallisneria thickets, anubias clusters on wood/rocks, red
+ * bushes, moss balls, low carpet mats in the foreground and fuzzy moss
+ * patches on the rocks. Everything sways gently in update().
  *
  * Everything is generated in code — no external assets, no fetch(), no lights,
  * no fog/caustics (owned by effects.js). Units ≈ cm, y-up.
@@ -923,11 +1236,13 @@ function buildEnvironment(scene) {
     [20.5, 9.5, 2.2], [23.8, 11.8, 1.2], // front-right cluster
     [24.8, -9.5, 1.9], [21.3, -13, 1.0], // back-right cluster
   ];
+  const rockRefs = []; // kept for moss-patch raycasting
   for (const [rx, rz, rad] of rockSpots) {
     const mesh = new THREE.Mesh(rockGeo(rad), rand() < 0.55 ? matRockA : matRockB);
     mesh.position.set(rx, sandHeight(rx, rz) - rad * 0.45, rz); // partially buried
     mesh.rotation.y = rand() * Math.PI * 2;
     group.add(mesh);
+    rockRefs.push({ mesh, x: rx, z: rz, rad });
   }
 
   // ------------------------------------------------------------- driftwood
@@ -979,14 +1294,18 @@ function buildEnvironment(scene) {
   }
 
   // ------------------------------------------------------------- plants
-  /** Wrap a merged geometry in a swaying clump group placed on the sand. */
-  const addSwaying = (geo, mat, x, z, speed, amp) => {
+  /** Wrap a merged geometry in a swaying clump group at a fixed y.
+   *  Optional `yaw` adds a slow twist oscillation for tall ribbon plants. */
+  const addSwayingAt = (geo, mat, x, y, z, speed, amp, yaw = 0) => {
     const clump = new THREE.Group();
-    clump.position.set(x, sandHeight(x, z) - 0.15, z);
+    clump.position.set(x, y, z);
     clump.add(new THREE.Mesh(geo, mat));
     group.add(clump);
-    swayList.push({ obj: clump, speed, phase: rand() * Math.PI * 2, amp });
+    swayList.push({ obj: clump, speed, phase: rand() * Math.PI * 2, amp, yaw });
   };
+  /** Same, grounded on the sand. */
+  const addSwaying = (geo, mat, x, z, speed, amp) =>
+    addSwayingAt(geo, mat, x, sandHeight(x, z) - 0.15, z, speed, amp);
 
   // (a) tall grass — clumps of 8-14 tapered blades, 6-12 tall
   const grassBase = new THREE.Color(0x2c5a24);
@@ -1069,7 +1388,7 @@ function buildEnvironment(scene) {
   redBush(23.5, 6.5, 1.0);
   redBush(19, -8, 1.1);
 
-  // (d) moss balls scattered on the sand
+  // (d) moss balls scattered on the sand — gentle rocking so everything sways
   const mossA = new THREE.Color(0x39622c);
   const mossB = new THREE.Color(0x6f9c4a);
   const mossBall = (x, z) => {
@@ -1084,9 +1403,13 @@ function buildEnvironment(scene) {
     g.computeVertexNormals();
     paintGradient(g, mossA, mossB, r, 1);
     const mesh = new THREE.Mesh(g, matPlant);
-    mesh.position.set(x, sandHeight(x, z) + r * 0.35, z);
+    mesh.position.set(0, r * 0.35 + 0.15, 0); // clump origin sits 0.15 below sand
     mesh.rotation.y = rand() * Math.PI * 2;
-    group.add(mesh);
+    const clump = new THREE.Group();
+    clump.position.set(x, sandHeight(x, z) - 0.15, z);
+    clump.add(mesh);
+    group.add(clump);
+    swayList.push({ obj: clump, speed: 0.5 + rand() * 0.3, phase: rand() * Math.PI * 2, amp: 0.02 + rand() * 0.012 });
   };
   mossBall(-9, 11.5);
   mossBall(6.5, -12.5);
@@ -1094,6 +1417,242 @@ function buildEnvironment(scene) {
   mossBall(5.5, 12.5);
   mossBall(-3.5, -13.5);
   mossBall(2.5, 10);
+  mossBall(-16, 13.8);
+  mossBall(12.5, -7.5);
+  mossBall(-5.5, -10.5);
+
+  // (e) vallisneria — long spiral ribbon leaves; tall background thickets
+  //     along the back wall plus two flankers on the side glass.
+  const valGreenA = new THREE.Color(0x1f4d2a);
+  const valGreenB = new THREE.Color(0x6fae52);
+  const valOliveA = new THREE.Color(0x46591f);
+  const valOliveB = new THREE.Color(0x93a84e);
+  /** One twisted, bent ribbon leaf; base at origin, growing +y. */
+  const ribbonGeo = (h, w, t, twist, bendX, bendZ) => {
+    const g = new THREE.BoxGeometry(w, h, t, 1, 10, 1);
+    g.translate(0, h / 2, 0);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x0 = p.getX(i);
+      const y = p.getY(i);
+      const z0 = p.getZ(i);
+      const u = y / h; // 0 at base → 1 at tip
+      const a = twist * u;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      p.setXYZ(
+        i,
+        x0 * ca - z0 * sa + bendX * u * u * h,
+        y,
+        x0 * sa + z0 * ca + bendZ * u * u * h
+      );
+    }
+    g.computeVertexNormals();
+    return g;
+  };
+  const vallisneria = (x, z, hMin, hMax, olive) => {
+    const parts = [];
+    const n = 16 + Math.floor(rand() * 6);
+    const cA = olive ? valOliveA : valGreenA;
+    const cB = olive ? valOliveB : valGreenB;
+    for (let i = 0; i < n; i++) {
+      const h = rr(hMin, hMax);
+      const g = ribbonGeo(
+        h,
+        rr(0.38, 0.68),
+        0.06,
+        rr(1.6, 3.6) * (rand() < 0.5 ? -1 : 1),
+        rr(-0.04, 0.04),
+        rr(-0.04, 0.04)
+      );
+      const az = rand() * Math.PI * 2;
+      const rad = Math.sqrt(rand()) * 0.8;
+      const tilt = rr(0.02, 0.06);
+      _q.setFromAxisAngle(UP, az);
+      _e.set(tilt * Math.sin(az), 0, tilt * Math.cos(az));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(Math.cos(az) * rad, 0, Math.sin(az) * rad), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, cA, cB, h, rr(0.82, 1.12));
+      parts.push(g);
+    }
+    addSwayingAt(mergeGeoms(parts), matPlant, x, sandHeight(x, z) - 0.15, z, 0.5 + rand() * 0.3, 0.025 + rand() * 0.01, 0.03);
+  };
+  // back-wall thicket row (kept ≥3 units off the glass, incl. sway reach)
+  vallisneria(-26, -13.5, 12, 16.5, false);
+  vallisneria(-17.5, -14, 11, 15.5, true);
+  vallisneria(-12, -14.2, 10, 14, false);
+  vallisneria(-7, -13.2, 12.5, 17, false);
+  vallisneria(4, -13.8, 10.5, 15, false);
+  vallisneria(9, -13.6, 11, 15, true);
+  vallisneria(14.5, -14, 11.5, 16.5, true);
+  vallisneria(20, -14.3, 9, 13, false);
+  vallisneria(26.5, -14, 10, 14, false);
+  // side-glass flankers (mid height)
+  vallisneria(-28, -2.5, 8, 11, true);
+  vallisneria(29, 6, 7, 10, false);
+
+  // (f) amazon-sword rosettes — broad, layered leaves; mid-ground clusters
+  const rosA = new THREE.Color(0x1a4522);
+  const rosB = new THREE.Color(0x55944a);
+  const swordRosette = (x, z, s) => {
+    const parts = [];
+    const leaves = 13 + Math.floor(rand() * 4);
+    for (let i = 0; i < leaves; i++) {
+      const L = rr(2.6, 4.6) * s;
+      const W = rr(0.85, 1.4) * s; // broad blades
+      const g = new THREE.SphereGeometry(1, 7, 5);
+      g.scale(W / 2, L / 2, 0.075 * s);
+      g.translate(0, L / 2, 0);
+      const tier = i < leaves - 4 ? 0 : i < leaves - 2 ? 1 : 2; // outer / mid / inner
+      const tilt = tier === 2 ? rr(0.08, 0.3) : tier === 1 ? rr(0.35, 0.65) : rr(0.7, 1.15);
+      const az = (i / leaves) * Math.PI * 2 + rand() * 0.5; // even spiral phyllotaxy
+      _q.setFromAxisAngle(UP, az);
+      _e.set(tilt * Math.sin(az), 0, tilt * Math.cos(az));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(rr(-0.3, 0.3) * s, 0, rr(-0.3, 0.3) * s), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, rosA, rosB, L, rr(0.85, 1.1));
+      parts.push(g);
+    }
+    addSwaying(mergeGeoms(parts), matPlant, x, z, 0.45 + rand() * 0.3, 0.04 + rand() * 0.02);
+  };
+  swordRosette(-12.5, -10, 1.0); // beside driftwood A
+  swordRosette(21, -5.5, 0.95);
+  swordRosette(10.5, 11, 0.9); // beside the amphora
+  swordRosette(-27.5, 10.2, 0.85); // front-left corner
+  swordRosette(26.5, 1.5, 1.0);
+
+  // (g) anubias — dark rounded leaves clustered on driftwood feet and rock flanks
+  const anubiasA = new THREE.Color(0x14301a);
+  const anubiasB = new THREE.Color(0x2f5c30);
+  const anubiasClump = (x, y, z, s) => {
+    const parts = [];
+    const leaves = 9 + Math.floor(rand() * 5);
+    for (let i = 0; i < leaves; i++) {
+      const L = rr(1.0, 1.7) * s;
+      const W = rr(0.7, 1.15) * s;
+      const g = new THREE.SphereGeometry(1, 7, 5);
+      g.scale(W / 2, L / 2, 0.14 * s); // rounded, slightly thick leaf
+      g.translate(0, L / 2 + rr(0.05, 0.25) * s, 0); // short petiole gap
+      const young = i >= leaves - 2;
+      const tilt = young ? rr(0.05, 0.25) : rr(0.45, 1.05);
+      const az = rand() * Math.PI * 2;
+      _q.setFromAxisAngle(UP, az);
+      _e.set(tilt * Math.sin(az), 0, tilt * Math.cos(az));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(rr(-0.25, 0.25) * s, 0, rr(-0.25, 0.25) * s), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, anubiasA, anubiasB, L + 0.3 * s, rr(0.85, 1.1));
+      parts.push(g);
+    }
+    addSwayingAt(mergeGeoms(parts), matPlant, x, y, z, 0.55 + rand() * 0.3, 0.03 + rand() * 0.015);
+  };
+  // on the driftwood feet
+  anubiasClump(-13.1, sandHeight(-13.1, -10.6) - 0.05, -10.6, 0.9);
+  anubiasClump(15.3, sandHeight(15.3, -9.5) - 0.05, -9.5, 0.8);
+  anubiasClump(-23.5, sandHeight(-23.5, 11.1) - 0.05, 11.1, 0.65);
+  // at the rock feet, where the stone meets the sand (d ≈ 0.78·rad)
+  anubiasClump(-22.4, sandHeight(-22.4, -8.1) - 0.05, -8.1, 0.8);
+  anubiasClump(19.9, sandHeight(19.9, 11.1) - 0.05, 11.1, 0.75);
+  anubiasClump(24.1, sandHeight(24.1, -8.2) - 0.05, -8.2, 0.7);
+
+  // (h) low carpet grass — dense foreground mats hugging the front glass.
+  //     Kept ≤1.4 tall so the cory zone (y 1.7-3.0) stays passable.
+  const carpetA = new THREE.Color(0x35682a);
+  const carpetB = new THREE.Color(0x9ccb58);
+  const carpetPatch = (x, z, radius) => {
+    const parts = [];
+    const n = 55 + Math.floor(rand() * 25);
+    for (let i = 0; i < n; i++) {
+      const h = rr(0.5, 1.4);
+      const g = new THREE.ConeGeometry(rr(0.05, 0.1), h, 3, 1);
+      g.translate(0, h / 2, 0);
+      const a = rand() * Math.PI * 2;
+      const rad = Math.sqrt(rand()) * radius;
+      const tilt = rr(0.05, 0.3);
+      _q.setFromAxisAngle(UP, a);
+      _e.set(tilt * Math.sin(a), 0, tilt * Math.cos(a));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(Math.cos(a) * rad, 0, Math.sin(a) * rad), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, carpetA, carpetB, h, rr(0.8, 1.15));
+      parts.push(g);
+    }
+    addSwaying(mergeGeoms(parts), matPlant, x, z, 1.0 + rand() * 0.5, 0.03 + rand() * 0.02);
+  };
+  carpetPatch(-24.5, 14.4, 2.7);
+  carpetPatch(-18.5, 14.3, 2.3);
+  carpetPatch(-12.5, 14.9, 2.5);
+  carpetPatch(-1.5, 14.6, 2.3);
+  carpetPatch(4.8, 14.4, 2.3);
+  carpetPatch(11, 15.1, 2.2);
+  carpetPatch(17.8, 14.0, 2.5);
+  carpetPatch(22, 13.8, 2.2);
+  carpetPatch(26.8, 13.4, 2.3);
+
+  // (i) fuzzy moss patches hugging the big rocks — blobs + tiny fuzz cones,
+  //     built relative to the rock centre so the sway pivots correctly.
+  const mossPatchA = new THREE.Color(0x27441c);
+  const mossPatchB = new THREE.Color(0x5c8038);
+  const mossFuzz = new THREE.Color(0x7fa04a);
+  const mossPatch = (rock) => {
+    const parts = [];
+    const rad = rock.rad;
+    const cx = rock.x;
+    const cy = rock.mesh.position.y; // rock geo is centred on the mesh origin
+    const cz = rock.z;
+    const blobs = 9 + Math.floor(rand() * 5);
+    for (let i = 0; i < blobs; i++) {
+      const az = rand() * Math.PI * 2;
+      const el = rr(0.1, 1.25); // bias towards the upper hemisphere
+      const dx = Math.cos(el) * Math.cos(az);
+      const dy = Math.sin(el);
+      const dz = Math.cos(el) * Math.sin(az);
+      const r0 = rad * rr(0.82, 0.98);
+      const px = dx * r0;
+      const py = dy * r0 * 0.75;
+      const pz = dz * r0;
+      _v.set(dx, dy, dz);
+      _q.setFromUnitVectors(UP, _v); // squash blob flat against the surface
+      const br = rr(0.24, 0.46);
+      const blob = new THREE.IcosahedronGeometry(br, 0);
+      blob.scale(1, 0.45, 1);
+      _m.compose(_v.set(px, py, pz), _q, ONE);
+      blob.applyMatrix4(_m);
+      paintFlat(blob, mossPatchA.clone().lerp(mossPatchB, rand()), rr(0.85, 1.15));
+      parts.push(blob);
+      // fuzz: a few tiny cones sprouting along the surface normal
+      const fuzzN = 3 + Math.floor(rand() * 2);
+      for (let k = 0; k < fuzzN; k++) {
+        const len = rr(0.22, 0.42);
+        const fuzz = new THREE.ConeGeometry(0.05, len, 3, 1);
+        fuzz.translate(0, len / 2, 0);
+        _v.set(dx + rr(-0.35, 0.35), dy + rr(-0.2, 0.3), dz + rr(-0.35, 0.35)).normalize();
+        _q.setFromUnitVectors(UP, _v);
+        _m.compose(_v.set(px + dx * br * 0.3, py + dy * br * 0.3, pz + dz * br * 0.3), _q, ONE);
+        fuzz.applyMatrix4(_m);
+        paintFlat(fuzz, mossFuzz, rr(0.85, 1.15));
+        parts.push(fuzz);
+      }
+    }
+    addSwayingAt(mergeGeoms(parts), matPlant, cx, cy, cz, 0.4 + rand() * 0.2, 0.012 + rand() * 0.008);
+  };
+  mossPatch(rockRefs[0]); // back-left big rock
+  mossPatch(rockRefs[1]);
+  mossPatch(rockRefs[3]); // front-right big rock
+  mossPatch(rockRefs[5]); // back-right rock
+
+  // extra density for the existing species — layered, deterministic-ish spots
+  grassClump(-9, -12.3, 10, 7, 10, 0.9);
+  grassClump(12, -12.6, 9, 6.5, 9.5, 0.9);
+  grassClump(-27.5, -5, 8, 6, 8.5, 0.8);
+  redBush(-15.5, -6.5, 1.0);
+  redBush(24.5, -4.5, 0.9);
 
   // ------------------------------------------------------------- charm: amphora + shells
   {
@@ -1137,6 +1696,7 @@ function buildEnvironment(scene) {
       const s = swayList[i];
       s.obj.rotation.z = Math.sin(elapsed * s.speed + s.phase) * s.amp;
       s.obj.rotation.x = Math.sin(elapsed * s.speed * 0.77 + s.phase * 1.93) * s.amp * 0.6;
+      if (s.yaw) s.obj.rotation.y = Math.sin(elapsed * s.speed * 0.61 + s.phase * 1.37) * s.yaw;
     }
   };
 
@@ -1216,6 +1776,9 @@ function initEffects(scene, renderer, camera) {
     caustics: 0.18,
     rays: 1.0,
     water: 1.0,
+    waterDeep: new THREE.Color(0x0e5473),
+    waterGlint: new THREE.Color(0xeaffff),
+    waterline: 0.60,
     bubbles: 0.85,
     snow: 0.30,
   };
@@ -1236,6 +1799,9 @@ function initEffects(scene, renderer, camera) {
     caustics: 0.05,
     rays: 0.12,
     water: 0.45,
+    waterDeep: new THREE.Color(0x06293f),
+    waterGlint: new THREE.Color(0x9fc2ff),
+    waterline: 0.28,
     bubbles: 0.50,
     snow: 0.18,
   };
@@ -1408,7 +1974,26 @@ function initEffects(scene, renderer, camera) {
   }
 
   // ------------------------------------------------------------ water surface
-  const waterGeo = new THREE.PlaneGeometry(64, 36);
+  // Real animated waterline: vertices are displaced by a sum of directional
+  // sine waves (damped to zero at the glass so the water stays pinned to the
+  // walls), and the fragment shader ties sun glints to the wave slopes
+  // (Blinn specular + Fresnel), adds a bright meniscus band where the water
+  // 'wets' the glass, and darkens the underside so the surface reads from
+  // both above and from the side.
+  const WATER_WAVE_GLSL = /* glsl */ `
+    // Sum of directional sines; cheap and analytic. Max |h| ~ 0.68.
+    float waveHeight(vec2 p, float t) {
+      float h = 0.0;
+      h += 0.28 * sin(p.x * 0.34 + t * 0.95);
+      h += 0.18 * sin(p.y * 0.52 - t * 0.75 + 1.7);
+      h += 0.10 * sin((p.x + p.y) * 0.21 + t * 0.55 + 0.5);
+      h += 0.07 * sin(length(p - vec2(9.0, -6.0)) * 0.42 - t * 1.20);
+      h += 0.05 * sin(p.x * 1.05 - p.y * 0.85 + t * 1.85);
+      return h;
+    }`;
+
+  const waterGeo = new THREE.PlaneGeometry(64, 36, 96, 64);
+  waterGeo.rotateX(-Math.PI / 2); // bake the rotation in: local y = world up
   const waterMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -1416,8 +2001,116 @@ function initEffects(scene, renderer, camera) {
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 1.0 },
-      uDeep: { value: new THREE.Color(0x0d4a68) },
-      uGlint: { value: new THREE.Color(0xd9f4ff) },
+      uDeep: { value: DAY.waterDeep.clone() },
+      uGlint: { value: DAY.waterGlint.clone() },
+      uLightPos: { value: new THREE.Vector3(30, 60, 25) }, // matches keyLight
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      varying float vDamp;
+      ${WATER_WAVE_GLSL}
+      void main() {
+        vec3 pos = position;
+        vec2 p = pos.xz;
+        // Distance to the glass walls; waves damp out near the edges so the
+        // waterline stays pinned to the glass instead of clipping through it.
+        float dEdge = min(32.0 - abs(p.x), 18.0 - abs(p.y));
+        float damp = smoothstep(0.0, 4.0, dEdge);
+        pos.y += waveHeight(p, uTime) * damp;
+        vDamp = damp;
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uDeep;
+      uniform vec3 uGlint;
+      uniform vec3 uLightPos;
+      varying vec3 vWorldPos;
+      varying float vDamp;
+      ${WATER_WAVE_GLSL}
+      void main() {
+        float t = uTime;
+        vec2 p = vWorldPos.xz;
+
+        // Wave normal by finite differences — the slopes drive the glints.
+        float e = 0.4;
+        float h0 = waveHeight(p, t) * vDamp;
+        float hx = waveHeight(p + vec2(e, 0.0), t) * vDamp;
+        float hz = waveHeight(p + vec2(0.0, e), t) * vDamp;
+        float sx = (hx - h0) / e;
+        float sz = (hz - h0) / e;
+
+        // Fine ripple detail (fragment-only, analytic derivatives): tilts the
+        // normal up to ~40° so sun glints appear on wave faces from any angle
+        // without needing finer geometry.
+        float ph1 = p.x * 2.1 - p.y * 1.3 + t * 2.4;
+        float ph2 = p.x * 1.4 + p.y * 2.6 - t * 1.9;
+        float ph3 = (p.x - p.y) * 3.1 + t * 3.0;
+        sx += vDamp * (0.210 * cos(ph1) + 0.112 * cos(ph2) + 0.186 * cos(ph3));
+        sz += vDamp * (-0.130 * cos(ph1) + 0.208 * cos(ph2) - 0.186 * cos(ph3));
+        vec3 N = normalize(vec3(-sx, 1.0, -sz));
+        float slope = length(vec2(sx, sz));
+
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 L = normalize(uLightPos - vWorldPos);
+        vec3 Hv = normalize(L + V);
+        float ndh = max(dot(N, Hv), 0.0);
+        // Sharp sun sparkle + medium sheen + broad lobe (reads from above too).
+        float spec = pow(ndh, 70.0) * 3.0 + pow(ndh, 18.0) * 0.45 + pow(ndh, 6.0) * 0.14;
+        float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+
+        // Crest shading + fine chop sparkle (the old interference look, now
+        // concentrated on the steep, light-facing wave faces).
+        float crest = clamp(h0 * 1.1 + 0.5, 0.0, 1.0);
+        float chop = waveHeight(p * 2.3 + vec2(4.0, -3.0), t * 1.4) * 1.7 + 0.5;
+        float sparkle = pow(smoothstep(0.55, 1.0, chop), 2.0) * (0.30 + 2.2 * slope);
+
+        vec3 col = mix(uDeep * 0.45, uDeep * 1.75, crest);
+        col += uGlint * (spec + fres * 0.30 + sparkle * 0.25);
+
+        // Meniscus: bright band + faint halo where the surface meets the glass.
+        float dEdge = min(32.0 - abs(vWorldPos.x), 18.0 - abs(vWorldPos.z));
+        float meniscus = 1.0 - smoothstep(0.0, 1.25, dEdge);
+        float halo = (1.0 - smoothstep(0.0, 5.0, dEdge)) * 0.28;
+        col += uGlint * (meniscus * 0.85 + halo);
+
+        float a = 0.30 + crest * 0.06 + sparkle * 0.06 + fres * 0.30
+                + meniscus * 0.45 + halo * 0.15 + spec * 0.55;
+
+        if (!gl_FrontFacing) {
+          // Underside (the side view): dark teal body with moving silver
+          // sparkle and a grazing-angle glow — water seen from below.
+          vec3 under = uDeep * 0.45 + uGlint * (0.06 + sparkle * 0.55 + fres * 0.35 + spec * 0.5);
+          col = mix(col, under, 0.75);
+          a *= 0.9;
+        }
+
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.92) * uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const water = new THREE.Mesh(waterGeo, waterMat);
+  water.position.y = 33.2; // intended waterline
+  water.renderOrder = 3;
+  add(water);
+
+  // Faint 'under-surface' darkening band just below the waterline, hugging the
+  // inside of each glass wall — the classic aquarium waterline stain, with a
+  // thin wet-bright line right at the top. One shared geometry + material.
+  const skirtGeo = new THREE.PlaneGeometry(1, 2.1);
+  const skirtMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uOpacity: { value: DAY.waterline },
+      uColor: { value: new THREE.Color(0x05202f) },
+      uLineColor: { value: new THREE.Color(0xbfeaff) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -1426,38 +2119,36 @@ function initEffects(scene, renderer, camera) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uTime;
       uniform float uOpacity;
-      uniform vec3 uDeep;
-      uniform vec3 uGlint;
+      uniform vec3 uColor;
+      uniform vec3 uLineColor;
       varying vec2 vUv;
       void main() {
-        vec2 p = (vUv - 0.5) * vec2(64.0, 36.0);
-        float t = uTime;
-        // Sum of moving sines -> interference brightness.
-        float w = 0.0;
-        w += sin(p.x * 0.55 + t * 1.15);
-        w += sin(p.y * 0.85 - t * 0.95);
-        w += sin((p.x + p.y) * 0.31 + t * 0.65);
-        w += sin(length(p - vec2(8.0, -6.0)) * 0.42 - t * 0.85);
-        w += sin(length(p + vec2(10.0, 5.0)) * 0.33 + t * 0.55);
-        w += sin(p.x * 1.7 - p.y * 1.1 + t * 1.9) * 0.5;
-        float interference = w / 5.5;
-        float glint = pow(smoothstep(0.35, 0.95, interference), 2.0);
-        float sheen = 0.5 + 0.5 * sin(p.x * 0.2 + p.y * 0.3 + t * 0.4);
-        float a = (0.14 + 0.08 * sheen + glint * 0.5) * uOpacity;
-        vec3 col = mix(uDeep, uGlint, clamp(glint * 1.2 + sheen * 0.12, 0.0, 1.0));
-        vec2 edge = smoothstep(0.0, 0.045, vUv) * (1.0 - smoothstep(0.955, 1.0, vUv));
-        gl_FragColor = vec4(col, clamp(a, 0.0, 0.8) * edge.x * edge.y);
+        float fade = smoothstep(0.0, 0.02, vUv.x) * (1.0 - smoothstep(0.98, 1.0, vUv.x));
+        float stain = pow(vUv.y, 1.8) * 0.5;       // dark band below the line
+        float line = smoothstep(0.88, 1.0, vUv.y); // wet bright line at the top
+        float a = clamp(stain + line * 0.4, 0.0, 0.9) * fade * uOpacity;
+        if (a < 0.004) discard;
+        vec3 col = mix(uColor, uLineColor, line * 0.75);
+        gl_FragColor = vec4(col, a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
-  const water = new THREE.Mesh(waterGeo, waterMat);
-  water.rotation.x = -Math.PI / 2;
-  water.position.y = 33.2;
-  water.renderOrder = 3;
-  add(water);
+  const skirtDefs = [
+    { x: 0, z: 17.9, ry: 0, sx: 64 },
+    { x: 0, z: -17.9, ry: Math.PI, sx: 64 },
+    { x: -31.9, z: 0, ry: Math.PI / 2, sx: 36 },
+    { x: 31.9, z: 0, ry: -Math.PI / 2, sx: 36 },
+  ];
+  for (const def of skirtDefs) {
+    const m = new THREE.Mesh(skirtGeo, skirtMat);
+    m.position.set(def.x, 32.15, def.z); // spans y 31.1 .. 33.2 (the waterline)
+    m.rotation.y = def.ry;
+    m.scale.x = def.sx;
+    m.renderOrder = 3;
+    add(m);
+  }
 
   // ------------------------------------------------------ bubbles + snow mat
   const bubbleTex = makeRadialSprite([
@@ -1640,6 +2331,9 @@ function initEffects(scene, renderer, camera) {
     backdropMat.uniforms.uBottom.value.lerpColors(DAY.gradBottom, NIGHT.gradBottom, b);
     causticsMat.uniforms.uIntensity.value = THREE.MathUtils.lerp(DAY.caustics, NIGHT.caustics, b);
     waterMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.water, NIGHT.water, b);
+    waterMat.uniforms.uDeep.value.lerpColors(DAY.waterDeep, NIGHT.waterDeep, b);
+    waterMat.uniforms.uGlint.value.lerpColors(DAY.waterGlint, NIGHT.waterGlint, b);
+    skirtMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.waterline, NIGHT.waterline, b);
     bubbleMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.bubbles, NIGHT.bubbles, b);
     snowMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.snow, NIGHT.snow, b);
   }
@@ -1685,6 +2379,7 @@ function initEffects(scene, renderer, camera) {
     backdropGeo.dispose(); backdropMat.dispose();
     causticsGeo.dispose(); causticsMat.dispose();
     waterGeo.dispose(); waterMat.dispose();
+    skirtGeo.dispose(); skirtMat.dispose();
     rayGeo.dispose();
     for (const r of rays) r.material.dispose();
     bubbleGeo.dispose(); bubbleMat.dispose(); bubbleTex.dispose();

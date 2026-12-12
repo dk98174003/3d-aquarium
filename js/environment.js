@@ -4,8 +4,11 @@ import * as THREE from 'three';
  * environment.js — procedural aquarium environment.
  *
  * Sand floor with gentle mounds, framed glass tank on a dark wooden cabinet,
- * rock clusters, driftwood, a half-buried terracotta amphora, shells, and four
- * swaying plant variants (tall grass, amazon sword, red bush, moss balls).
+ * rock clusters, driftwood, a half-buried terracotta amphora, shells, and a
+ * layered plant community: tall grass, amazon sword, broad-leaf rosettes,
+ * spiral-ribbon vallisneria thickets, anubias clusters on wood/rocks, red
+ * bushes, moss balls, low carpet mats in the foreground and fuzzy moss
+ * patches on the rocks. Everything sways gently in update().
  *
  * Everything is generated in code — no external assets, no fetch(), no lights,
  * no fog/caustics (owned by effects.js). Units ≈ cm, y-up.
@@ -237,11 +240,13 @@ export function buildEnvironment(scene) {
     [20.5, 9.5, 2.2], [23.8, 11.8, 1.2], // front-right cluster
     [24.8, -9.5, 1.9], [21.3, -13, 1.0], // back-right cluster
   ];
+  const rockRefs = []; // kept for moss-patch raycasting
   for (const [rx, rz, rad] of rockSpots) {
     const mesh = new THREE.Mesh(rockGeo(rad), rand() < 0.55 ? matRockA : matRockB);
     mesh.position.set(rx, sandHeight(rx, rz) - rad * 0.45, rz); // partially buried
     mesh.rotation.y = rand() * Math.PI * 2;
     group.add(mesh);
+    rockRefs.push({ mesh, x: rx, z: rz, rad });
   }
 
   // ------------------------------------------------------------- driftwood
@@ -293,14 +298,18 @@ export function buildEnvironment(scene) {
   }
 
   // ------------------------------------------------------------- plants
-  /** Wrap a merged geometry in a swaying clump group placed on the sand. */
-  const addSwaying = (geo, mat, x, z, speed, amp) => {
+  /** Wrap a merged geometry in a swaying clump group at a fixed y.
+   *  Optional `yaw` adds a slow twist oscillation for tall ribbon plants. */
+  const addSwayingAt = (geo, mat, x, y, z, speed, amp, yaw = 0) => {
     const clump = new THREE.Group();
-    clump.position.set(x, sandHeight(x, z) - 0.15, z);
+    clump.position.set(x, y, z);
     clump.add(new THREE.Mesh(geo, mat));
     group.add(clump);
-    swayList.push({ obj: clump, speed, phase: rand() * Math.PI * 2, amp });
+    swayList.push({ obj: clump, speed, phase: rand() * Math.PI * 2, amp, yaw });
   };
+  /** Same, grounded on the sand. */
+  const addSwaying = (geo, mat, x, z, speed, amp) =>
+    addSwayingAt(geo, mat, x, sandHeight(x, z) - 0.15, z, speed, amp);
 
   // (a) tall grass — clumps of 8-14 tapered blades, 6-12 tall
   const grassBase = new THREE.Color(0x2c5a24);
@@ -383,7 +392,7 @@ export function buildEnvironment(scene) {
   redBush(23.5, 6.5, 1.0);
   redBush(19, -8, 1.1);
 
-  // (d) moss balls scattered on the sand
+  // (d) moss balls scattered on the sand — gentle rocking so everything sways
   const mossA = new THREE.Color(0x39622c);
   const mossB = new THREE.Color(0x6f9c4a);
   const mossBall = (x, z) => {
@@ -398,9 +407,13 @@ export function buildEnvironment(scene) {
     g.computeVertexNormals();
     paintGradient(g, mossA, mossB, r, 1);
     const mesh = new THREE.Mesh(g, matPlant);
-    mesh.position.set(x, sandHeight(x, z) + r * 0.35, z);
+    mesh.position.set(0, r * 0.35 + 0.15, 0); // clump origin sits 0.15 below sand
     mesh.rotation.y = rand() * Math.PI * 2;
-    group.add(mesh);
+    const clump = new THREE.Group();
+    clump.position.set(x, sandHeight(x, z) - 0.15, z);
+    clump.add(mesh);
+    group.add(clump);
+    swayList.push({ obj: clump, speed: 0.5 + rand() * 0.3, phase: rand() * Math.PI * 2, amp: 0.02 + rand() * 0.012 });
   };
   mossBall(-9, 11.5);
   mossBall(6.5, -12.5);
@@ -408,6 +421,242 @@ export function buildEnvironment(scene) {
   mossBall(5.5, 12.5);
   mossBall(-3.5, -13.5);
   mossBall(2.5, 10);
+  mossBall(-16, 13.8);
+  mossBall(12.5, -7.5);
+  mossBall(-5.5, -10.5);
+
+  // (e) vallisneria — long spiral ribbon leaves; tall background thickets
+  //     along the back wall plus two flankers on the side glass.
+  const valGreenA = new THREE.Color(0x1f4d2a);
+  const valGreenB = new THREE.Color(0x6fae52);
+  const valOliveA = new THREE.Color(0x46591f);
+  const valOliveB = new THREE.Color(0x93a84e);
+  /** One twisted, bent ribbon leaf; base at origin, growing +y. */
+  const ribbonGeo = (h, w, t, twist, bendX, bendZ) => {
+    const g = new THREE.BoxGeometry(w, h, t, 1, 10, 1);
+    g.translate(0, h / 2, 0);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x0 = p.getX(i);
+      const y = p.getY(i);
+      const z0 = p.getZ(i);
+      const u = y / h; // 0 at base → 1 at tip
+      const a = twist * u;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      p.setXYZ(
+        i,
+        x0 * ca - z0 * sa + bendX * u * u * h,
+        y,
+        x0 * sa + z0 * ca + bendZ * u * u * h
+      );
+    }
+    g.computeVertexNormals();
+    return g;
+  };
+  const vallisneria = (x, z, hMin, hMax, olive) => {
+    const parts = [];
+    const n = 16 + Math.floor(rand() * 6);
+    const cA = olive ? valOliveA : valGreenA;
+    const cB = olive ? valOliveB : valGreenB;
+    for (let i = 0; i < n; i++) {
+      const h = rr(hMin, hMax);
+      const g = ribbonGeo(
+        h,
+        rr(0.38, 0.68),
+        0.06,
+        rr(1.6, 3.6) * (rand() < 0.5 ? -1 : 1),
+        rr(-0.04, 0.04),
+        rr(-0.04, 0.04)
+      );
+      const az = rand() * Math.PI * 2;
+      const rad = Math.sqrt(rand()) * 0.8;
+      const tilt = rr(0.02, 0.06);
+      _q.setFromAxisAngle(UP, az);
+      _e.set(tilt * Math.sin(az), 0, tilt * Math.cos(az));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(Math.cos(az) * rad, 0, Math.sin(az) * rad), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, cA, cB, h, rr(0.82, 1.12));
+      parts.push(g);
+    }
+    addSwayingAt(mergeGeoms(parts), matPlant, x, sandHeight(x, z) - 0.15, z, 0.5 + rand() * 0.3, 0.025 + rand() * 0.01, 0.03);
+  };
+  // back-wall thicket row (kept ≥3 units off the glass, incl. sway reach)
+  vallisneria(-26, -13.5, 12, 16.5, false);
+  vallisneria(-17.5, -14, 11, 15.5, true);
+  vallisneria(-12, -14.2, 10, 14, false);
+  vallisneria(-7, -13.2, 12.5, 17, false);
+  vallisneria(4, -13.8, 10.5, 15, false);
+  vallisneria(9, -13.6, 11, 15, true);
+  vallisneria(14.5, -14, 11.5, 16.5, true);
+  vallisneria(20, -14.3, 9, 13, false);
+  vallisneria(26.5, -14, 10, 14, false);
+  // side-glass flankers (mid height)
+  vallisneria(-28, -2.5, 8, 11, true);
+  vallisneria(29, 6, 7, 10, false);
+
+  // (f) amazon-sword rosettes — broad, layered leaves; mid-ground clusters
+  const rosA = new THREE.Color(0x1a4522);
+  const rosB = new THREE.Color(0x55944a);
+  const swordRosette = (x, z, s) => {
+    const parts = [];
+    const leaves = 13 + Math.floor(rand() * 4);
+    for (let i = 0; i < leaves; i++) {
+      const L = rr(2.6, 4.6) * s;
+      const W = rr(0.85, 1.4) * s; // broad blades
+      const g = new THREE.SphereGeometry(1, 7, 5);
+      g.scale(W / 2, L / 2, 0.075 * s);
+      g.translate(0, L / 2, 0);
+      const tier = i < leaves - 4 ? 0 : i < leaves - 2 ? 1 : 2; // outer / mid / inner
+      const tilt = tier === 2 ? rr(0.08, 0.3) : tier === 1 ? rr(0.35, 0.65) : rr(0.7, 1.15);
+      const az = (i / leaves) * Math.PI * 2 + rand() * 0.5; // even spiral phyllotaxy
+      _q.setFromAxisAngle(UP, az);
+      _e.set(tilt * Math.sin(az), 0, tilt * Math.cos(az));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(rr(-0.3, 0.3) * s, 0, rr(-0.3, 0.3) * s), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, rosA, rosB, L, rr(0.85, 1.1));
+      parts.push(g);
+    }
+    addSwaying(mergeGeoms(parts), matPlant, x, z, 0.45 + rand() * 0.3, 0.04 + rand() * 0.02);
+  };
+  swordRosette(-12.5, -10, 1.0); // beside driftwood A
+  swordRosette(21, -5.5, 0.95);
+  swordRosette(10.5, 11, 0.9); // beside the amphora
+  swordRosette(-27.5, 10.2, 0.85); // front-left corner
+  swordRosette(26.5, 1.5, 1.0);
+
+  // (g) anubias — dark rounded leaves clustered on driftwood feet and rock flanks
+  const anubiasA = new THREE.Color(0x14301a);
+  const anubiasB = new THREE.Color(0x2f5c30);
+  const anubiasClump = (x, y, z, s) => {
+    const parts = [];
+    const leaves = 9 + Math.floor(rand() * 5);
+    for (let i = 0; i < leaves; i++) {
+      const L = rr(1.0, 1.7) * s;
+      const W = rr(0.7, 1.15) * s;
+      const g = new THREE.SphereGeometry(1, 7, 5);
+      g.scale(W / 2, L / 2, 0.14 * s); // rounded, slightly thick leaf
+      g.translate(0, L / 2 + rr(0.05, 0.25) * s, 0); // short petiole gap
+      const young = i >= leaves - 2;
+      const tilt = young ? rr(0.05, 0.25) : rr(0.45, 1.05);
+      const az = rand() * Math.PI * 2;
+      _q.setFromAxisAngle(UP, az);
+      _e.set(tilt * Math.sin(az), 0, tilt * Math.cos(az));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(rr(-0.25, 0.25) * s, 0, rr(-0.25, 0.25) * s), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, anubiasA, anubiasB, L + 0.3 * s, rr(0.85, 1.1));
+      parts.push(g);
+    }
+    addSwayingAt(mergeGeoms(parts), matPlant, x, y, z, 0.55 + rand() * 0.3, 0.03 + rand() * 0.015);
+  };
+  // on the driftwood feet
+  anubiasClump(-13.1, sandHeight(-13.1, -10.6) - 0.05, -10.6, 0.9);
+  anubiasClump(15.3, sandHeight(15.3, -9.5) - 0.05, -9.5, 0.8);
+  anubiasClump(-23.5, sandHeight(-23.5, 11.1) - 0.05, 11.1, 0.65);
+  // at the rock feet, where the stone meets the sand (d ≈ 0.78·rad)
+  anubiasClump(-22.4, sandHeight(-22.4, -8.1) - 0.05, -8.1, 0.8);
+  anubiasClump(19.9, sandHeight(19.9, 11.1) - 0.05, 11.1, 0.75);
+  anubiasClump(24.1, sandHeight(24.1, -8.2) - 0.05, -8.2, 0.7);
+
+  // (h) low carpet grass — dense foreground mats hugging the front glass.
+  //     Kept ≤1.4 tall so the cory zone (y 1.7-3.0) stays passable.
+  const carpetA = new THREE.Color(0x35682a);
+  const carpetB = new THREE.Color(0x9ccb58);
+  const carpetPatch = (x, z, radius) => {
+    const parts = [];
+    const n = 55 + Math.floor(rand() * 25);
+    for (let i = 0; i < n; i++) {
+      const h = rr(0.5, 1.4);
+      const g = new THREE.ConeGeometry(rr(0.05, 0.1), h, 3, 1);
+      g.translate(0, h / 2, 0);
+      const a = rand() * Math.PI * 2;
+      const rad = Math.sqrt(rand()) * radius;
+      const tilt = rr(0.05, 0.3);
+      _q.setFromAxisAngle(UP, a);
+      _e.set(tilt * Math.sin(a), 0, tilt * Math.cos(a));
+      _q2.setFromEuler(_e);
+      _q.multiply(_q2);
+      _m.compose(_v.set(Math.cos(a) * rad, 0, Math.sin(a) * rad), _q, ONE);
+      g.applyMatrix4(_m);
+      paintGradient(g, carpetA, carpetB, h, rr(0.8, 1.15));
+      parts.push(g);
+    }
+    addSwaying(mergeGeoms(parts), matPlant, x, z, 1.0 + rand() * 0.5, 0.03 + rand() * 0.02);
+  };
+  carpetPatch(-24.5, 14.4, 2.7);
+  carpetPatch(-18.5, 14.3, 2.3);
+  carpetPatch(-12.5, 14.9, 2.5);
+  carpetPatch(-1.5, 14.6, 2.3);
+  carpetPatch(4.8, 14.4, 2.3);
+  carpetPatch(11, 15.1, 2.2);
+  carpetPatch(17.8, 14.0, 2.5);
+  carpetPatch(22, 13.8, 2.2);
+  carpetPatch(26.8, 13.4, 2.3);
+
+  // (i) fuzzy moss patches hugging the big rocks — blobs + tiny fuzz cones,
+  //     built relative to the rock centre so the sway pivots correctly.
+  const mossPatchA = new THREE.Color(0x27441c);
+  const mossPatchB = new THREE.Color(0x5c8038);
+  const mossFuzz = new THREE.Color(0x7fa04a);
+  const mossPatch = (rock) => {
+    const parts = [];
+    const rad = rock.rad;
+    const cx = rock.x;
+    const cy = rock.mesh.position.y; // rock geo is centred on the mesh origin
+    const cz = rock.z;
+    const blobs = 9 + Math.floor(rand() * 5);
+    for (let i = 0; i < blobs; i++) {
+      const az = rand() * Math.PI * 2;
+      const el = rr(0.1, 1.25); // bias towards the upper hemisphere
+      const dx = Math.cos(el) * Math.cos(az);
+      const dy = Math.sin(el);
+      const dz = Math.cos(el) * Math.sin(az);
+      const r0 = rad * rr(0.82, 0.98);
+      const px = dx * r0;
+      const py = dy * r0 * 0.75;
+      const pz = dz * r0;
+      _v.set(dx, dy, dz);
+      _q.setFromUnitVectors(UP, _v); // squash blob flat against the surface
+      const br = rr(0.24, 0.46);
+      const blob = new THREE.IcosahedronGeometry(br, 0);
+      blob.scale(1, 0.45, 1);
+      _m.compose(_v.set(px, py, pz), _q, ONE);
+      blob.applyMatrix4(_m);
+      paintFlat(blob, mossPatchA.clone().lerp(mossPatchB, rand()), rr(0.85, 1.15));
+      parts.push(blob);
+      // fuzz: a few tiny cones sprouting along the surface normal
+      const fuzzN = 3 + Math.floor(rand() * 2);
+      for (let k = 0; k < fuzzN; k++) {
+        const len = rr(0.22, 0.42);
+        const fuzz = new THREE.ConeGeometry(0.05, len, 3, 1);
+        fuzz.translate(0, len / 2, 0);
+        _v.set(dx + rr(-0.35, 0.35), dy + rr(-0.2, 0.3), dz + rr(-0.35, 0.35)).normalize();
+        _q.setFromUnitVectors(UP, _v);
+        _m.compose(_v.set(px + dx * br * 0.3, py + dy * br * 0.3, pz + dz * br * 0.3), _q, ONE);
+        fuzz.applyMatrix4(_m);
+        paintFlat(fuzz, mossFuzz, rr(0.85, 1.15));
+        parts.push(fuzz);
+      }
+    }
+    addSwayingAt(mergeGeoms(parts), matPlant, cx, cy, cz, 0.4 + rand() * 0.2, 0.012 + rand() * 0.008);
+  };
+  mossPatch(rockRefs[0]); // back-left big rock
+  mossPatch(rockRefs[1]);
+  mossPatch(rockRefs[3]); // front-right big rock
+  mossPatch(rockRefs[5]); // back-right rock
+
+  // extra density for the existing species — layered, deterministic-ish spots
+  grassClump(-9, -12.3, 10, 7, 10, 0.9);
+  grassClump(12, -12.6, 9, 6.5, 9.5, 0.9);
+  grassClump(-27.5, -5, 8, 6, 8.5, 0.8);
+  redBush(-15.5, -6.5, 1.0);
+  redBush(24.5, -4.5, 0.9);
 
   // ------------------------------------------------------------- charm: amphora + shells
   {
@@ -451,6 +700,7 @@ export function buildEnvironment(scene) {
       const s = swayList[i];
       s.obj.rotation.z = Math.sin(elapsed * s.speed + s.phase) * s.amp;
       s.obj.rotation.x = Math.sin(elapsed * s.speed * 0.77 + s.phase * 1.93) * s.amp * 0.6;
+      if (s.yaw) s.obj.rotation.y = Math.sin(elapsed * s.speed * 0.61 + s.phase * 1.37) * s.yaw;
     }
   };
 

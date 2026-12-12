@@ -2,7 +2,8 @@
 //
 // Everything is generated in code: bodies from scaled spheres, fins from
 // triangle fans, colouring via per-vertex colours, motion via boids +
-// wandering steering, plus a feeding system with sinking pellets.
+// wandering steering, plus a feeding system with sinking pellets and a
+// handful of fish wearing tiny procedural hats ("små kapper").
 // Model convention: nose points toward +Z, tail toward -Z.
 // The only dependency is the shared three.js module provided by index.html.
 
@@ -17,6 +18,8 @@ export function createFishSystem(scene) {
   const PELLET_MAX = 36;
   const PELLET_SINK = 1.2;       // units per second
   const FOOD_EXPIRY = 30;        // seconds
+  const PITCH_LIM = 0.42;        // max |dir.y| when orienting (~25° pitch)
+  const SAND_CLEAR = 1.55;       // fish centres never go below this (sand peaks ≈1.03)
 
   // ------------------------------------------------------------------ helpers
   function rand(a, b) { return a + Math.random() * (b - a); }
@@ -66,6 +69,81 @@ export function createFishSystem(scene) {
     return geo;
   }
 
+  // Per-FACE (centroid) colours: pattern edges stay crisp. Per-vertex colour
+  // interpolation across a coarse sphere smears bands/stripes into blurs.
+  function paintFlat(geo, fn) {
+    const p = geo.attributes.position;
+    const c = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i += 3) {
+      const cx = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3;
+      const cy = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;
+      const cz = (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3;
+      const rgb = fn(cx, cy, cz);
+      for (let k = 0; k < 3; k++) {
+        c[(i + k) * 3] = rgb[0]; c[(i + k) * 3 + 1] = rgb[1]; c[(i + k) * 3 + 2] = rgb[2];
+      }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(c, 3));
+    return geo;
+  }
+
+  // Per-vertex colours WITH alpha (itemSize 4) — used for translucent fins.
+  function paint4(geo, fn) {
+    const p = geo.attributes.position;
+    const c = new Float32Array(p.count * 4);
+    for (let i = 0; i < p.count; i++) {
+      const rgba = fn(p.getX(i), p.getY(i), p.getZ(i));
+      c[i * 4] = rgba[0]; c[i * 4 + 1] = rgba[1]; c[i * 4 + 2] = rgba[2];
+      c[i * 4 + 3] = rgba.length > 3 ? rgba[3] : 1;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(c, 4));
+    return geo;
+  }
+
+  // Countershading: darker back, lighter belly — the classic fish look.
+  // Applied to the body geometry BEFORE eyes/fins are merged in.
+  function countershade(geo, by, opts) {
+    const o = opts || {};
+    const bs = o.bs !== undefined ? o.bs : 0.5;
+    const ks = o.ks !== undefined ? o.ks : 0.42;
+    const belly = o.belly || [0.92, 0.95, 1.0];
+    const back = o.back || [0.06, 0.11, 0.19];
+    const col = geo.attributes.color, p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const v = THREE.MathUtils.clamp(p.getY(i) / by, -1, 1);
+      let r = col.getX(i), g = col.getY(i), b = col.getZ(i);
+      if (v < 0) {
+        const t = Math.pow(-v, 1.15) * bs;
+        r += (belly[0] - r) * t; g += (belly[1] - g) * t; b += (belly[2] - b) * t;
+      } else {
+        const t = Math.pow(v, 1.3) * ks;
+        r += (back[0] - r) * t; g += (back[1] - g) * t; b += (back[2] - b) * t;
+      }
+      col.setXYZ(i, r, g, b);
+    }
+    col.needsUpdate = true;
+    return geo;
+  }
+
+  // Fake wet sheen without an envMap: brighten a band along the flanks
+  // (vertices whose normals point sideways, not up/down).
+  function sheenStreak(geo, strength) {
+    if (!(strength > 0)) return geo;
+    const n = geo.attributes.normal, col = geo.attributes.color, p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const nx = Math.abs(n.getX(i)), ny = Math.abs(n.getY(i));
+      const t = strength * Math.max(0, (nx - 0.55) / 0.45) * Math.max(0, 1 - ny * 2.0);
+      if (t <= 0) continue;
+      const k = 1 + t;
+      col.setXYZ(i,
+        Math.min(1, col.getX(i) * k),
+        Math.min(1, col.getY(i) * k),
+        Math.min(1, col.getZ(i) * k));
+    }
+    col.needsUpdate = true;
+    return geo;
+  }
+
   // Fin shapes are triangle lists in the YZ plane (x = 0).
   function fanTris(pts) { // pts: [[z, y], ...], fanned from pts[0]
     const tris = [];
@@ -89,10 +167,12 @@ export function createFishSystem(scene) {
   }
 
   function forkTail(L, H) {
+    // Triples are [x, y, z]: the fork extends backwards (-Z) in the YZ plane,
+    // matching fanTris' convention so tailColor(z, …) and the yaw pivot work.
     return [
-      [[0, 0.1, 0], [-0.4 * L, 0.03, 0], [-0.88 * L, H, 0]],
-      [[0, -0.1, 0], [-0.88 * L, -H, 0], [-0.4 * L, -0.03, 0]],
-      [[0, 0.16, 0], [-0.52 * L, 0, 0], [0, -0.16, 0]],
+      [[0, 0.1, 0], [0, 0.03, -0.4 * L], [0, H, -0.88 * L]],
+      [[0, -0.1, 0], [0, -0.03, -0.4 * L], [0, -H, -0.88 * L]],
+      [[0, 0.16, 0], [0, 0, -0.52 * L], [0, -0.16, 0]],
     ];
   }
 
@@ -102,6 +182,19 @@ export function createFishSystem(scene) {
       [-0.5 * L, 0.85 * H], [-0.92 * L, 0.5 * H], [-L, 0],
       [-0.92 * L, -0.5 * H], [-0.5 * L, -0.85 * H],
     ]);
+  }
+
+  // Long flowing veil tail: rounded fan with a gently scalloped trailing
+  // edge (guppy / angelfish). wob = radial waviness of the edge.
+  function veilTail(L, H, wob) {
+    const pts = [[0, 0]];
+    const N = 8;
+    for (let i = 0; i <= N; i++) {
+      const a = -1.25 + (2.5 * i) / N;
+      const r = 1 + wob * Math.sin(i * 2.3 + 0.7);
+      pts.push([-Math.cos(a) * L * r, Math.sin(a) * H * r]);
+    }
+    return fanTris(pts);
   }
 
   function doubleTail(L, H) { // flowing two-lobed tail (koi)
@@ -115,145 +208,224 @@ export function createFishSystem(scene) {
   }
 
   // Merge painted, non-indexed parts into a single geometry (one draw call).
+  // Handles both itemSize-3 (opaque) and itemSize-4 (alpha) colour attributes.
   function mergeParts(parts) {
+    const itemSize = parts[0].attributes.color.itemSize;
     let n = 0;
     for (const g of parts) n += g.attributes.position.count;
     const pos = new Float32Array(n * 3);
     const nor = new Float32Array(n * 3);
-    const col = new Float32Array(n * 3);
+    const col = new Float32Array(n * itemSize);
     let o = 0;
     for (const g of parts) {
       const c = g.attributes.position.count;
       pos.set(g.attributes.position.array.subarray(0, c * 3), o * 3);
       nor.set(g.attributes.normal.array.subarray(0, c * 3), o * 3);
-      col.set(g.attributes.color.array.subarray(0, c * 3), o * 3);
+      col.set(g.attributes.color.array.subarray(0, c * itemSize), o * itemSize);
       o += c;
     }
     const out = new THREE.BufferGeometry();
     out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-    out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    out.setAttribute('color', new THREE.BufferAttribute(col, itemSize));
     return out;
+  }
+
+  // Paint a fan-fin geometry: species colour + alpha fading toward the
+  // fin tip (distance from the fan root), for translucent edges.
+  function paintFin(geo, colorFn, pts, fade) {
+    const z0 = pts[0][0], y0 = pts[0][1];
+    let maxD = 1e-6;
+    for (let i = 1; i < pts.length; i++) {
+      const d = Math.hypot(pts[i][0] - z0, pts[i][1] - y0);
+      if (d > maxD) maxD = d;
+    }
+    const isFn = typeof colorFn === 'function';
+    paint4(geo, (x, y, z) => {
+      const c = isFn ? colorFn(x, y, z) : colorFn;
+      const d = Math.hypot(z - z0, y - y0);
+      const a = THREE.MathUtils.clamp(1 - fade * (d / maxD), 0.55, 1);
+      return [c[0], c[1], c[2], a];
+    });
+    return geo;
+  }
+
+  // Detailed eyes merged into the body geometry: coloured iris ball,
+  // dark pupil, bright specular glint.
+  function buildEyes(cfg) {
+    const parts = [];
+    const iris = cfg.iris || [0.85, 0.88, 0.92];
+    for (const s of [-1, 1]) {
+      const ex = s * cfg.bx * 0.78, ey = cfg.by * 0.22, ez = cfg.bz * 0.55;
+      const n = new THREE.Vector3(s * 0.82, 0.32, 0.52).normalize();
+      const ball = new THREE.SphereGeometry(cfg.eyeR, 7, 6).toNonIndexed();
+      ball.translate(ex, ey, ez);
+      paint(ball, () => iris);
+      const pupil = new THREE.SphereGeometry(cfg.eyeR * 0.68, 6, 5).toNonIndexed();
+      pupil.translate(ex + n.x * cfg.eyeR * 0.55, ey + n.y * cfg.eyeR * 0.55, ez + n.z * cfg.eyeR * 0.55);
+      paint(pupil, () => [0.015, 0.015, 0.022]);
+      const glint = new THREE.SphereGeometry(cfg.eyeR * 0.32, 5, 4).toNonIndexed();
+      glint.translate(ex + n.x * cfg.eyeR * 0.88, ey + n.y * cfg.eyeR * 0.88 + cfg.eyeR * 0.22, ez + n.z * cfg.eyeR * 0.88);
+      paint(glint, () => [1, 1, 1]);
+      parts.push(ball, pupil, glint);
+    }
+    return parts;
   }
 
   // ------------------------------------------------------------- species
   // bx/by/bz = body half-extents, color(x,y,z) = body vertex colour,
   // dorsal/anal = fan points [z,y], tailTris/tailColor, pec = pectoral fin.
   // school: 'tight' | 'loose' | null (wander), quota = default population.
+  // shade = {bs, ks, belly, back} countershading, sheen = flank streak,
+  // tailFade = tail-tip transparency, iris = eye colour.
   const SPECCFG = [
-    { // 1. neon tetra — small, electric blue stripe, red belly, fast tight school
-      bx: 0.32, by: 0.5, bz: 1.25, eyeR: 0.09,
+    { // 1. neon tetra — electric blue stripe, red rear, silver body
+      bx: 0.32, by: 0.5, bz: 1.25, eyeR: 0.1,
       color(x, y, z) {
         const u = z / 1.25, v = y / 0.5, w = Math.abs(x) / 0.32;
-        if (w > 0.4 && v > 0.0 && v < 0.62) return [0.05, 0.75, 1.0];
-        if (w > 0.35 && v <= 0.0 && v > -0.78 && u < 0.6 && u > -0.25) return [0.95, 0.17, 0.1];
-        if (v < -0.55) return [0.88, 0.9, 0.94];
-        return [0.72, 0.8, 0.88];
+        if (w > 0.3 && u > -0.9 && u < 0.95 && Math.abs(v - 0.15) < 0.2) {
+          return hsl(0.56 + 0.05 * Math.sin(u * 5.0), 0.95, 0.55); // iridescent stripe
+        }
+        if (w > 0.25 && u < 0.2 && u > -0.9 && v < -0.02 && v > -0.75) return [0.95, 0.16, 0.1];
+        if (v < -0.55) return [0.88, 0.91, 0.96];
+        return [0.6, 0.68, 0.78];
       },
-      dorsal: [[0.45, 0.42], [-0.05, 0.75], [-0.55, 0.4]],
-      anal: [[0.15, -0.4], [-0.25, -0.62], [-0.6, -0.35]],
+      dorsal: [[0.45, 0.42], [-0.05, 0.75], [-0.55, 0.4]], dorsalColor: [0.72, 0.84, 0.95],
+      anal: [[0.15, -0.4], [-0.25, -0.62], [-0.6, -0.35]], analColor: [0.72, 0.84, 0.95],
       tailTris: forkTail(1.0, 0.55),
-      tailColor: (z) => (z < -0.45 ? [0.45, 0.68, 0.9] : [0.8, 0.86, 0.92]),
-      pecLen: 0.4, pecColor: [0.62, 0.78, 0.92],
-      rough: 0.35, metal: 0.3,
+      tailColor: (z) => (z < -0.45 ? [0.45, 0.68, 0.9] : [0.75, 0.82, 0.9]),
+      tailFade: 0.5,
+      pecLen: 0.4, pecColor: [0.7, 0.82, 0.95],
+      iris: [0.75, 0.85, 0.95],
+      rough: 0.3, metal: 0.35, sheen: 0.16,
+      shade: { bs: 0.4, ks: 0.35 },
       school: 'tight', cruise: 5.5, tailF: 10, tailA: 0.5, turnF: 9, quota: 8, y0: 6, y1: 28,
     },
-    { // 2. clownfish — orange with three white bands, black fin edges
-      bx: 0.42, by: 0.62, bz: 2.1, eyeR: 0.11,
+    { // 2. clownfish — crisp white bands rimmed in black
+      bx: 0.42, by: 0.62, bz: 2.1, eyeR: 0.12,
       color(x, y, z) {
         const u = z / 2.1;
-        if (Math.abs(u - 0.62) < 0.13 || Math.abs(u + 0.05) < 0.12 || Math.abs(u + 0.72) < 0.12) return [0.97, 0.97, 0.94];
+        for (const c of [0.62, -0.05, -0.72]) {
+          if (Math.abs(u - c) < 0.11) return [0.97, 0.97, 0.94]; // white band
+        }
         return [1.0, 0.42, 0.06];
       },
-      dorsal: [[0.7, 0.55], [0.0, 1.05], [-0.9, 0.5]], dorsalColor: [0.08, 0.07, 0.08],
-      anal: [[0.35, -0.5], [-0.2, -0.9], [-0.75, -0.45]], analColor: [0.08, 0.07, 0.08],
+      dorsal: [[0.7, 0.55], [0.0, 1.05], [-0.9, 0.5]], dorsalColor: [1.0, 0.52, 0.16],
+      anal: [[0.35, -0.5], [-0.2, -0.9], [-0.75, -0.45]], analColor: [1.0, 0.52, 0.16],
       tailTris: forkTail(1.15, 0.7),
-      tailColor: (z) => (z < -0.8 ? [0.95, 0.95, 0.92] : [0.1, 0.08, 0.09]),
-      pecLen: 0.5, pecColor: [0.12, 0.1, 0.11],
-      rough: 0.5, metal: 0.1,
+      tailColor: (z) => (z < -0.72 ? [0.96, 0.96, 0.93] : [1.0, 0.45, 0.08]),
+      tailFade: 0.45,
+      pecLen: 0.5, pecColor: [0.9, 0.9, 0.88],
+      iris: [0.16, 0.13, 0.12],
+      rough: 0.45, metal: 0.1, sheen: 0.1,
+      shade: { bs: 0.35, ks: 0.2, back: [0.5, 0.2, 0.06] },
       school: 'loose', cruise: 3.0, tailF: 8, tailA: 0.45, turnF: 6, quota: 4, y0: 6, y1: 26,
     },
-    { // 3. yellow tang — tall oval, flattened, vivid yellow
-      bx: 0.3, by: 1.5, bz: 1.9, eyeR: 0.12,
+    { // 3. yellow tang — vivid yellow, golden back, pale belly
+      bx: 0.3, by: 1.5, bz: 1.9, eyeR: 0.13,
       color(x, y, z) {
         const v = y / 1.5;
         if (v > 0.72) return [0.92, 0.72, 0.04];
-        if (v < -0.6) return [1.0, 0.9, 0.4];
-        return [1.0, 0.82, 0.05];
+        if (v < -0.6) return [1.0, 0.93, 0.5];
+        return [1.0, 0.83, 0.06];
       },
       dorsal: [[0.95, 1.3], [0.0, 1.95], [-1.15, 1.25]],
       anal: [[0.65, -1.25], [-0.2, -1.9], [-1.05, -1.2]],
       tailTris: fanTail(1.05, 0.5),
-      tailColor: (z) => (z < -0.75 ? [1.0, 0.93, 0.55] : [1.0, 0.84, 0.08]),
-      pecLen: 0.45, pecColor: [1.0, 0.86, 0.25],
-      rough: 0.45, metal: 0.1,
+      tailColor: (z) => (z < -0.75 ? [1.0, 0.94, 0.6] : [1.0, 0.85, 0.1]),
+      tailFade: 0.55,
+      pecLen: 0.45, pecColor: [1.0, 0.88, 0.3],
+      iris: [0.85, 0.8, 0.55],
+      rough: 0.4, metal: 0.12, sheen: 0.12,
+      shade: { bs: 0.4, ks: 0.35, back: [0.3, 0.22, 0.02] },
       school: 'loose', cruise: 3.4, tailF: 7, tailA: 0.4, turnF: 5, quota: 4, y0: 5, y1: 27,
     },
-    { // 4. blue tang — royal blue body, yellow tail
-      bx: 0.32, by: 1.35, bz: 2.05, eyeR: 0.12,
+    { // 4. blue tang — royal blue with black palette patch, yellow tail
+      bx: 0.32, by: 1.35, bz: 2.05, eyeR: 0.13,
       color(x, y, z) {
-        const v = y / 1.35, u = z / 2.05;
-        if (v > 0.65) return [0.16, 0.42, 1.0];
-        if (u < -0.6) return [0.07, 0.2, 0.75];
-        return [0.1, 0.3, 0.95];
+        const u = z / 2.05, v = y / 1.35;
+        let base;
+        if (v > 0.65) base = [0.16, 0.42, 1.0];
+        else if (u < -0.6) base = [0.07, 0.2, 0.75];
+        else base = [0.1, 0.3, 0.95];
+        // soft-edged black patch over the rear half ("palette" marking)
+        if (u < -0.05) {
+          const d = Math.hypot((u + 0.42) * 1.25, v);
+          const t = THREE.MathUtils.clamp((0.62 - d) * 2.2, 0, 1);
+          if (t > 0) return mix(base, [0.04, 0.05, 0.1], t);
+        }
+        return base;
       },
-      dorsal: [[0.9, 1.15], [0.0, 1.8], [-1.1, 1.1]],
-      anal: [[0.6, -1.1], [-0.2, -1.75], [-1.0, -1.05]],
+      dorsal: [[0.9, 1.15], [0.0, 1.8], [-1.1, 1.1]], dorsalColor: [1.0, 0.82, 0.15],
+      anal: [[0.6, -1.1], [-0.2, -1.75], [-1.0, -1.05]], analColor: [1.0, 0.82, 0.15],
       tailTris: fanTail(1.2, 0.55),
       tailColor: () => [1.0, 0.8, 0.08],
-      pecLen: 0.45, pecColor: [0.9, 0.75, 0.2],
-      rough: 0.4, metal: 0.15,
+      tailFade: 0.5,
+      pecLen: 0.45, pecColor: [0.95, 0.8, 0.25],
+      iris: [0.9, 0.85, 0.6],
+      rough: 0.35, metal: 0.2, sheen: 0.16,
+      shade: { bs: 0.35, ks: 0.45 },
       school: 'loose', cruise: 3.8, tailF: 7.5, tailA: 0.42, turnF: 5.5, quota: 4, y0: 5, y1: 27,
     },
-    { // 5. angelfish — tall disc, silver/gold, vertical stripes, long fins, slow
-      bx: 0.26, by: 1.5, bz: 1.5, eyeR: 0.11,
+    { // 5. angelfish — tall disc, silver/gold, crisp stripes, long veils
+      bx: 0.26, by: 1.5, bz: 1.5, eyeR: 0.12,
       color(x, y, z) {
         const u = z / 1.5, v = y / 1.5;
-        if (Math.abs(u + 0.55) < 0.09 || Math.abs(u - 0.05) < 0.08 || Math.abs(u - 0.6) < 0.09) return [0.16, 0.13, 0.18];
+        if (Math.abs(u + 0.55) < 0.085 || Math.abs(u - 0.05) < 0.075 || Math.abs(u - 0.6) < 0.085) return [0.16, 0.13, 0.18];
         if (v > 0.4) return mix([0.85, 0.87, 0.92], [1.0, 0.8, 0.4], Math.min(1, (v - 0.4) * 1.8));
         if (v < -0.5) return [0.95, 0.95, 0.97];
         return [0.82, 0.85, 0.9];
       },
-      dorsal: [[0.7, 1.3], [-0.1, 2.8], [-1.1, 1.25]],
-      anal: [[0.5, -1.25], [-0.15, -2.6], [-1.0, -1.2]],
-      tailTris: fanTail(0.85, 0.5),
-      tailColor: () => [0.85, 0.86, 0.9],
-      pecLen: 0.7, pecColor: [0.92, 0.92, 0.94],
-      rough: 0.3, metal: 0.4,
+      dorsal: [[0.7, 1.3], [-0.1, 3.8], [-1.3, 1.2]], dorsalColor: [0.92, 0.9, 0.85],
+      anal: [[0.5, -1.25], [-0.15, -3.5], [-1.1, -1.15]], analColor: [0.92, 0.9, 0.85],
+      tailTris: veilTail(1.5, 0.75, 0.12),
+      tailColor: (z) => mix([0.85, 0.86, 0.9], [1.0, 0.9, 0.7], THREE.MathUtils.clamp(-z * 0.4, 0, 0.5)),
+      tailFade: 0.45,
+      pecLen: 0.8, pecColor: [0.92, 0.92, 0.94],
+      iris: [0.9, 0.75, 0.5],
+      rough: 0.28, metal: 0.45, sheen: 0.18,
+      shade: { bs: 0.3, ks: 0.3 },
       school: null, cruise: 1.8, tailF: 5, tailA: 0.35, turnF: 2.5, quota: 3, y0: 7, y1: 27,
     },
-    { // 6. guppy — iridescent multi-colour body with a big fan tail
-      bx: 0.3, by: 0.42, bz: 0.95, eyeR: 0.08,
+    { // 6. guppy — iridescent body, huge flowing veil tail
+      bx: 0.3, by: 0.42, bz: 0.95, eyeR: 0.09,
       color(x, y, z) {
         const u = z / 0.95, v = y / 0.42;
         return hsl(u * 0.45 - v * 0.2 + 0.55, 0.85, 0.55);
       },
       dorsal: [[0.25, 0.4], [-0.15, 0.62], [-0.5, 0.38]],
-      tailTris: fanTail(1.9, 1.05),
+      tailTris: veilTail(2.2, 1.15, 0.12),
       tailColor: (z, y) => hsl(-z * 0.3 + y * 0.15 + 0.05, 0.9, 0.6),
-      pecLen: 0.3, pecColor: [1.0, 0.75, 0.3],
-      rough: 0.25, metal: 0.55,
+      tailFade: 0.5,
+      pecLen: 0.3, pecColor: [1.0, 0.78, 0.35],
+      iris: [0.9, 0.85, 0.6],
+      rough: 0.22, metal: 0.6, sheen: 0.2,
+      shade: { bs: 0.3, ks: 0.25 },
       school: 'loose', cruise: 3.0, tailF: 9, tailA: 0.5, turnF: 7, quota: 6, y0: 5, y1: 28,
     },
-    { // 7. koi — orange/white patches, flowing double tail, slow wanderer
-      bx: 0.85, by: 1.35, bz: 3.9, eyeR: 0.16,
+    { // 7. koi — white with orange/black patches, flowing double tail
+      bx: 0.85, by: 1.35, bz: 3.9, eyeR: 0.17,
       color(x, y, z) {
-        const n = Math.sin(x * 1.9 + 1.3) * Math.sin(y * 2.6 + 0.7) * Math.sin(z * 1.2 + 2.1)
-          + 0.35 * Math.sin(z * 3.1 + y * 1.5);
-        if (n > 0.42) return [1.0, 0.45, 0.08];
-        if (n < -0.62) return [0.2, 0.16, 0.16];
-        return [0.96, 0.93, 0.88];
+        const n = 0.62 * Math.sin(x * 1.15 + 1.3) * Math.sin(y * 1.35 + 0.7)
+          + 0.55 * Math.sin(z * 0.95 + 2.1 + y * 0.35)
+          + 0.3 * Math.sin((x * 0.7 + z) * 1.6 + 0.9);
+        if (n > 0.5) return [1.0, 0.45, 0.08];      // orange patch
+        if (n < -0.8) return [0.17, 0.14, 0.15];    // rare black patch
+        return [0.97, 0.94, 0.88];                  // white
       },
       dorsal: [[1.2, 1.2], [0.0, 1.75], [-1.4, 1.15]], dorsalColor: [0.25, 0.2, 0.2],
-      anal: [[0.9, -1.15], [0.0, -1.6], [-0.9, -1.1]],
+      anal: [[0.9, -1.15], [0.0, -1.6], [-0.9, -1.1]], analColor: [0.98, 0.78, 0.55],
       tailTris: doubleTail(2.9, 1.15),
       tailColor: (z, y) => (Math.sin(z * 2.2 + y * 2.7) > 0 ? [1.0, 0.5, 0.12] : [0.97, 0.94, 0.88]),
-      pecLen: 0.9, pecColor: [1.0, 0.62, 0.3],
-      rough: 0.45, metal: 0.15,
+      tailFade: 0.5,
+      pecLen: 0.9, pecColor: [1.0, 0.68, 0.4],
+      iris: [0.95, 0.8, 0.4],
+      rough: 0.4, metal: 0.18, sheen: 0.14,
+      shade: { bs: 0.35, ks: 0.3 },
       school: null, cruise: 2.2, tailF: 4.5, tailA: 0.35, turnF: 2.5, quota: 4, y0: 4, y1: 24,
     },
-    { // 8. cory catfish — bottom dweller patrolling near the sand
-      bx: 0.62, by: 0.55, bz: 1.15, eyeR: 0.08,
+    { // 8. cory catfish — bottom dweller, speckled, keeps clear of the sand
+      bx: 0.62, by: 0.55, bz: 1.15, eyeR: 0.09,
       color(x, y, z) {
         const v = y / 0.55;
         if (Math.sin(x * 11) * Math.sin(y * 9 + 2) * Math.sin(z * 10 + 1) > 0.55) return [0.4, 0.32, 0.24];
@@ -263,38 +435,34 @@ export function createFishSystem(scene) {
       dorsal: [[0.3, 0.5], [-0.1, 0.95], [-0.5, 0.45]],
       tailTris: fanTail(0.7, 0.45),
       tailColor: () => [0.6, 0.5, 0.35],
-      pecLen: 0.4, pecColor: [0.7, 0.6, 0.45],
-      rough: 0.7, metal: 0.05,
-      school: 'loose', cruise: 2.2, tailF: 8, tailA: 0.45, turnF: 5, quota: 3, y0: 1.7, y1: 3.0,
+      tailFade: 0.45,
+      pecLen: 0.4, pecColor: [0.75, 0.65, 0.5],
+      iris: [0.8, 0.75, 0.6],
+      rough: 0.7, metal: 0.05, sheen: 0.06,
+      shade: { bs: 0.45, ks: 0.35 },
+      school: 'loose', cruise: 2.2, tailF: 8, tailA: 0.45, turnF: 5, quota: 3, y0: 2.2, y1: 3.6,
+      barbels: true,
     },
   ];
 
   // Build one shared template per species: merged body geometry + tail pivot
   // + mirrored pectoral fins. Individuals are clones (shared geo/material).
   function makeSpecies(cfg) {
-    const parts = [];
-
-    const body = new THREE.SphereGeometry(1, 16, 12).toNonIndexed();
+    // --- opaque body: shaded sphere + detailed eyes
+    const body = new THREE.SphereGeometry(1, 24, 18).toNonIndexed();
     scaleBody(body, cfg.bx, cfg.by, cfg.bz);
-    paint(body, cfg.color);
-    parts.push(body);
-
-    for (const s of [-1, 1]) { // eyes, merged into the body geometry
-      const e = new THREE.SphereGeometry(cfg.eyeR, 6, 5).toNonIndexed();
-      e.translate(s * cfg.bx * 0.78, cfg.by * 0.22, cfg.bz * 0.55);
-      paint(e, () => [0.02, 0.02, 0.03]);
-      parts.push(e);
-    }
-
-    if (cfg.dorsal) {
-      const d = trisGeo(fanTris(cfg.dorsal));
-      paint(d, cfg.dorsalColor || cfg.color);
-      parts.push(d);
-    }
-    if (cfg.anal) {
-      const a = trisGeo(fanTris(cfg.anal));
-      paint(a, cfg.analColor || cfg.color);
-      parts.push(a);
+    paintFlat(body, cfg.color);
+    countershade(body, cfg.by, cfg.shade);
+    sheenStreak(body, cfg.sheen !== undefined ? cfg.sheen : 0.1);
+    const parts = [body, ...buildEyes(cfg)];
+    if (cfg.barbels) { // cory catfish: two whisker cones from the snout
+      for (const s of [-1, 1]) {
+        const b = new THREE.ConeGeometry(0.05, 0.55, 4).toNonIndexed();
+        b.rotateX(2.2); // point forward + down
+        b.translate(s * 0.22, -cfg.by * 0.55, cfg.bz * 0.92);
+        paint(b, () => [0.5, 0.42, 0.3]);
+        parts.push(b);
+      }
     }
 
     const mat = new THREE.MeshStandardMaterial({
@@ -302,6 +470,15 @@ export function createFishSystem(scene) {
       roughness: cfg.rough,
       metalness: cfg.metal,
       side: THREE.DoubleSide,
+    });
+    // translucent fins: vertex alpha, no depth write so they blend cleanly
+    const finMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: Math.min(0.9, cfg.rough + 0.15),
+      metalness: cfg.metal * 0.5,
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
     });
     const geos = [];
 
@@ -312,36 +489,133 @@ export function createFishSystem(scene) {
     bodyMesh.name = 'body';
     root.add(bodyMesh);
 
+    // --- dorsal + anal fins on one translucent mesh (they yaw with the body)
+    const finParts = [];
+    if (cfg.dorsal) {
+      const d = trisGeo(fanTris(cfg.dorsal));
+      paintFin(d, cfg.dorsalColor || cfg.color, cfg.dorsal, 0.55);
+      finParts.push(d);
+    }
+    if (cfg.anal) {
+      const a = trisGeo(fanTris(cfg.anal));
+      paintFin(a, cfg.analColor || cfg.color, cfg.anal, 0.55);
+      finParts.push(a);
+    }
+    if (finParts.length) {
+      const fg = mergeParts(finParts);
+      geos.push(fg);
+      const fm = new THREE.Mesh(fg, finMat);
+      fm.name = 'fins';
+      root.add(fm);
+    }
+
     if (cfg.tailTris) { // tail on its own pivot so it can yaw
       const tg = trisGeo(cfg.tailTris);
-      paint(tg, (x, y, z) => cfg.tailColor(z, y));
+      tg.computeBoundingBox();
+      const L = Math.max(0.001, -tg.boundingBox.min.z);
+      const fade = cfg.tailFade !== undefined ? cfg.tailFade : 0.5;
+      paint4(tg, (x, y, z) => {
+        const c = cfg.tailColor(z, y);
+        const a = THREE.MathUtils.clamp(1 - (fade * -z) / L, 0.5, 1);
+        return [c[0], c[1], c[2], a];
+      });
       geos.push(tg);
       const pivot = new THREE.Group();
       pivot.name = 'tail';
-      pivot.position.z = -cfg.bz * 0.88;
-      pivot.add(new THREE.Mesh(tg, mat));
+      pivot.position.z = -cfg.bz * 0.8; // root tucked inside the body taper
+      pivot.add(new THREE.Mesh(tg, finMat));
       root.add(pivot);
     }
 
     if (cfg.pecLen) { // pectoral fins: mirrored pair sharing one geometry
       const pg = trisGeo(pecTris(cfg.pecLen));
-      paint(pg, () => cfg.pecColor);
+      paint4(pg, (x, y, z) => {
+        const d = Math.min(1, Math.hypot(x, z) / cfg.pecLen);
+        return [cfg.pecColor[0], cfg.pecColor[1], cfg.pecColor[2],
+          THREE.MathUtils.clamp(1 - 0.35 * d, 0.55, 1)];
+      });
       geos.push(pg);
-      const pecR = new THREE.Mesh(pg, mat);
+      const pecR = new THREE.Mesh(pg, finMat);
       pecR.name = 'pecR';
       pecR.position.set(cfg.bx * 0.75, -cfg.by * 0.1, cfg.bz * 0.2);
-      const pecL = new THREE.Mesh(pg, mat);
+      const pecL = new THREE.Mesh(pg, finMat);
       pecL.name = 'pecL';
       pecL.scale.x = -1;
       pecL.position.set(-cfg.bx * 0.75, -cfg.by * 0.1, cfg.bz * 0.2);
       root.add(pecR, pecL);
     }
 
-    return { cfg, root, mat, geos };
+    return { cfg, root, mat, finMat, geos };
   }
 
   const species = SPECCFG.map(makeSpecies);
   const schoolLists = species.map((sp) => (sp.cfg.school ? [] : null));
+
+  // ------------------------------------------------------------------ hats
+  // Tiny procedural hats ("små kapper"): mini top hat, party cone, sailor
+  // cap. Shared geometries + one material; cloned meshes parented to the
+  // fish root so they follow orientation and bob with the swim motion.
+  const hatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.3 });
+
+  function buildHats() {
+    const defs = [];
+    { // mini top hat
+      const brim = new THREE.CylinderGeometry(0.5, 0.56, 0.07, 14).toNonIndexed();
+      brim.translate(0, 0.035, 0);
+      paint(brim, () => [0.1, 0.1, 0.12]);
+      const crown = new THREE.CylinderGeometry(0.36, 0.41, 0.6, 14).toNonIndexed();
+      crown.translate(0, 0.37, 0);
+      paint(crown, (x, y, z) => mix([0.14, 0.14, 0.17], [0.05, 0.05, 0.07],
+        THREE.MathUtils.clamp((y - 0.07) / 0.6, 0, 1)));
+      const band = new THREE.CylinderGeometry(0.425, 0.425, 0.13, 14).toNonIndexed();
+      band.translate(0, 0.135, 0);
+      paint(band, () => [0.78, 0.14, 0.2]);
+      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67 });
+    }
+    { // party cone with pompom (height segments + flat facets = real stripes)
+      const cone = new THREE.ConeGeometry(0.42, 0.82, 12, 6).toNonIndexed();
+      cone.translate(0, 0.41, 0);
+      paintFlat(cone, (x, y, z) => {
+        if (y > 0.7) return [1.0, 0.85, 0.25];
+        return Math.floor(y / 0.15) % 2 ? [0.95, 0.3, 0.55] : [0.25, 0.8, 0.9];
+      });
+      const pom = new THREE.SphereGeometry(0.13, 8, 6).toNonIndexed();
+      pom.translate(0, 0.88, 0);
+      paint(pom, () => [1, 0.85, 0.25]);
+      defs.push({ geo: mergeParts([cone, pom]), h: 1.0 });
+    }
+    { // sailor cap
+      const dome = new THREE.SphereGeometry(0.46, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).toNonIndexed();
+      dome.scale(1, 0.62, 1);
+      dome.translate(0, 0.02, 0);
+      paint(dome, () => [0.95, 0.96, 0.98]);
+      const band = new THREE.CylinderGeometry(0.47, 0.47, 0.1, 12).toNonIndexed();
+      band.translate(0, 0.05, 0);
+      paint(band, () => [0.13, 0.2, 0.5]);
+      defs.push({ geo: mergeParts([dome, band]), h: 0.31 });
+    }
+    return defs;
+  }
+
+  const hatTypes = buildHats();
+
+  function addHat(f, hatIdx) {
+    const cfg = species[f.si].cfg;
+    const t = hatTypes[hatIdx];
+    const mesh = new THREE.Mesh(t.geo, hatMat);
+    // hat ≈ 16–22% of body length
+    const s = THREE.MathUtils.clamp((2 * cfg.bz) * rand(0.16, 0.22) / t.h, 0.3, 3.5);
+    mesh.scale.setScalar(s);
+    // perch on the head (just behind the eyes), base sunk into the body so
+    // it reads as worn rather than floating
+    const y0 = cfg.by * 0.78;
+    mesh.position.set(0, y0, cfg.bz * 0.58);
+    const tx = rand(-0.05, 0.1), tz = rand(-0.09, 0.09);
+    mesh.rotation.set(tx, rand(-0.3, 0.3), tz);
+    mesh.name = 'hat';
+    f.root.add(mesh);
+    f.hat = { mesh, y0, tx, tz, s, ph: rand(0, Math.PI * 2) };
+  }
 
   // ------------------------------------------------------------------ scene
   const group = new THREE.Group();
@@ -369,12 +643,14 @@ export function createFishSystem(scene) {
       si,
       root,
       body: root.getObjectByName('body'),
+      fins: root.getObjectByName('fins'),
       tail: root.getObjectByName('tail'),
       pecL: root.getObjectByName('pecL'),
       pecR: root.getObjectByName('pecR'),
+      hat: null,
       pos: new THREE.Vector3(
         rand(SWIM.x0 + 2, SWIM.x1 - 2),
-        rand(cfg.y0 + 0.5, cfg.y1 - 0.5),
+        rand(Math.max(cfg.y0, SAND_CLEAR + 0.5), cfg.y1 - 0.5),
         rand(SWIM.z0 + 2, SWIM.z1 - 2),
       ),
       vel: new THREE.Vector3(),
@@ -392,8 +668,11 @@ export function createFishSystem(scene) {
     pickTarget(f);
     root.position.copy(f.pos);
     root.scale.setScalar(rand(0.9, 1.12));
+    // orient with clamped pitch so nobody spawns lying at a weird angle
     dummy.position.copy(f.pos);
-    dummy.lookAt(tmpA.copy(f.pos).add(f.vel));
+    tmpB.copy(f.vel).normalize();
+    tmpB.y = THREE.MathUtils.clamp(tmpB.y, -PITCH_LIM, PITCH_LIM);
+    dummy.lookAt(tmpA.copy(f.pos).add(tmpB));
     root.quaternion.copy(dummy.quaternion);
     group.add(root);
     fishes.push(f);
@@ -402,6 +681,13 @@ export function createFishSystem(scene) {
   // default population: 36 fish via per-species quotas
   for (let i = 0; i < species.length; i++) {
     for (let j = 0; j < species[i].cfg.quota; j++) spawnFish(i);
+  }
+
+  // hand-pick a handful of hat-wearers, spread across species and schools
+  const hatPlan = [[0, 0], [1, 1], [2, 2], [4, 0], [5, 1], [6, 2]]; // [species, hat]
+  for (const [si, hi] of hatPlan) {
+    const f = fishes.find((g) => g.si === si);
+    if (f) addHat(f, hi);
   }
 
   // ------------------------------------------------------------------- food
@@ -560,12 +846,18 @@ export function createFishSystem(scene) {
     if (pos.z > SWIM.z1 - m) acc.z -= k * (pos.z - (SWIM.z1 - m));
     else if (pos.z < SWIM.z0 + m) acc.z += k * (SWIM.z0 + m - pos.z);
     const ym = Math.min(3, (cfg.y1 - cfg.y0) * 0.3);
+    const ymLo = Math.max(ym, 0.5); // firmer floor margin for bottom dwellers
     if (pos.y > cfg.y1 - ym) acc.y -= k * (pos.y - (cfg.y1 - ym));
-    else if (pos.y < cfg.y0 + ym) acc.y += k * (cfg.y0 + ym - pos.y);
+    else if (pos.y < cfg.y0 + ymLo) acc.y += k * (cfg.y0 + ymLo - pos.y);
 
     // integrate with per-fish speed limits
     clampLen(acc, 16);
     vel.addScaledVector(acc, dt);
+    // clamp the vertical component so fish glide gracefully instead of
+    // nose-diving / rocketing at odd diagonal angles
+    const vyMax = f.cruise * 0.55;
+    if (vel.y > vyMax) vel.y = vyMax;
+    else if (vel.y < -vyMax) vel.y = -vyMax;
     const maxS = f.cruise * (f.chase ? 1.85 : 1.3);
     const minS = f.cruise * 0.45;
     const s = vel.length();
@@ -577,23 +869,39 @@ export function createFishSystem(scene) {
     pos.addScaledVector(vel, dt);
     pos.x = THREE.MathUtils.clamp(pos.x, SWIM.x0 - 0.5, SWIM.x1 + 0.5);
     pos.z = THREE.MathUtils.clamp(pos.z, SWIM.z0 - 0.5, SWIM.z1 + 0.5);
-    pos.y = THREE.MathUtils.clamp(pos.y, Math.max(0.8, cfg.y0 - 1), cfg.y1 + 1.5);
+    // keep every fish clear of the sand mounds (they peak at ≈1.03)
+    const floorY = Math.max(SAND_CLEAR, cfg.y0 - 0.45);
+    pos.y = THREE.MathUtils.clamp(pos.y, floorY, cfg.y1 + 1.5);
 
-    // render transform: gentle bob, smooth orientation, fin animation
+    // render transform: gentle bob, smooth orientation with clamped pitch
+    // and zero roll — fish never lie at odd diagonal angles
     const bob = Math.sin(t * f.bobF + f.bobPhase) * 0.14;
     f.root.position.set(pos.x, pos.y + bob, pos.z);
+    tmpB.copy(vel);
+    if (tmpB.lengthSq() < 1e-8) tmpB.set(0, 0, 1);
+    tmpB.normalize();
+    tmpB.y = THREE.MathUtils.clamp(tmpB.y, -PITCH_LIM, PITCH_LIM);
     dummy.position.copy(f.root.position);
-    dummy.lookAt(tmpB.copy(f.root.position).add(vel));
+    dummy.up.set(0, 1, 0);
+    dummy.lookAt(tmpC.copy(f.root.position).add(tmpB));
     f.root.quaternion.slerp(dummy.quaternion, 1 - Math.exp(-5 * dt));
 
     const spd = Math.min(1.6, Math.max(0.35, s / f.cruise));
     const sw = Math.sin(t * f.tailF + f.phase);
     if (f.tail) f.tail.rotation.y = sw * cfg.tailA * spd;       // tail yaw
     if (f.body) f.body.rotation.y = -sw * cfg.tailA * spd * 0.3; // opposite body yaw
+    if (f.fins) f.fins.rotation.y = f.body ? f.body.rotation.y : 0;
     if (f.pecR) {                                                // pectoral flutter
       const fl = Math.sin(t * f.tailF * 0.8 + f.phase * 2.1) * 0.4;
       f.pecR.rotation.z = fl;
       f.pecL.rotation.z = -fl;
+    }
+    // hats bob and wobble gently with the swim motion
+    if (f.hat) {
+      const h = f.hat;
+      h.mesh.position.y = h.y0 + Math.sin(t * 2.2 + h.ph) * 0.05 * h.s;
+      h.mesh.rotation.z = h.tz + Math.sin(t * 1.8 + h.ph * 1.3) * 0.05;
+      h.mesh.rotation.x = h.tx + Math.sin(t * 2.5 + h.ph) * 0.03;
     }
   }
 
@@ -629,7 +937,10 @@ export function createFishSystem(scene) {
     for (const sp of species) {
       for (const g of sp.geos) g.dispose();
       sp.mat.dispose();
+      sp.finMat.dispose();
     }
+    for (const h of hatTypes) h.geo.dispose();
+    hatMat.dispose();
     pelletGeo.dispose();
     pelletMat.dispose();
     fishes.length = 0;

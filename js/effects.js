@@ -57,6 +57,9 @@ export function initEffects(scene, renderer, camera) {
     caustics: 0.18,
     rays: 1.0,
     water: 1.0,
+    waterDeep: new THREE.Color(0x0e5473),
+    waterGlint: new THREE.Color(0xeaffff),
+    waterline: 0.60,
     bubbles: 0.85,
     snow: 0.30,
   };
@@ -77,6 +80,9 @@ export function initEffects(scene, renderer, camera) {
     caustics: 0.05,
     rays: 0.12,
     water: 0.45,
+    waterDeep: new THREE.Color(0x06293f),
+    waterGlint: new THREE.Color(0x9fc2ff),
+    waterline: 0.28,
     bubbles: 0.50,
     snow: 0.18,
   };
@@ -249,7 +255,26 @@ export function initEffects(scene, renderer, camera) {
   }
 
   // ------------------------------------------------------------ water surface
-  const waterGeo = new THREE.PlaneGeometry(64, 36);
+  // Real animated waterline: vertices are displaced by a sum of directional
+  // sine waves (damped to zero at the glass so the water stays pinned to the
+  // walls), and the fragment shader ties sun glints to the wave slopes
+  // (Blinn specular + Fresnel), adds a bright meniscus band where the water
+  // 'wets' the glass, and darkens the underside so the surface reads from
+  // both above and from the side.
+  const WATER_WAVE_GLSL = /* glsl */ `
+    // Sum of directional sines; cheap and analytic. Max |h| ~ 0.68.
+    float waveHeight(vec2 p, float t) {
+      float h = 0.0;
+      h += 0.28 * sin(p.x * 0.34 + t * 0.95);
+      h += 0.18 * sin(p.y * 0.52 - t * 0.75 + 1.7);
+      h += 0.10 * sin((p.x + p.y) * 0.21 + t * 0.55 + 0.5);
+      h += 0.07 * sin(length(p - vec2(9.0, -6.0)) * 0.42 - t * 1.20);
+      h += 0.05 * sin(p.x * 1.05 - p.y * 0.85 + t * 1.85);
+      return h;
+    }`;
+
+  const waterGeo = new THREE.PlaneGeometry(64, 36, 96, 64);
+  waterGeo.rotateX(-Math.PI / 2); // bake the rotation in: local y = world up
   const waterMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -257,8 +282,116 @@ export function initEffects(scene, renderer, camera) {
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 1.0 },
-      uDeep: { value: new THREE.Color(0x0d4a68) },
-      uGlint: { value: new THREE.Color(0xd9f4ff) },
+      uDeep: { value: DAY.waterDeep.clone() },
+      uGlint: { value: DAY.waterGlint.clone() },
+      uLightPos: { value: new THREE.Vector3(30, 60, 25) }, // matches keyLight
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      varying float vDamp;
+      ${WATER_WAVE_GLSL}
+      void main() {
+        vec3 pos = position;
+        vec2 p = pos.xz;
+        // Distance to the glass walls; waves damp out near the edges so the
+        // waterline stays pinned to the glass instead of clipping through it.
+        float dEdge = min(32.0 - abs(p.x), 18.0 - abs(p.y));
+        float damp = smoothstep(0.0, 4.0, dEdge);
+        pos.y += waveHeight(p, uTime) * damp;
+        vDamp = damp;
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uDeep;
+      uniform vec3 uGlint;
+      uniform vec3 uLightPos;
+      varying vec3 vWorldPos;
+      varying float vDamp;
+      ${WATER_WAVE_GLSL}
+      void main() {
+        float t = uTime;
+        vec2 p = vWorldPos.xz;
+
+        // Wave normal by finite differences — the slopes drive the glints.
+        float e = 0.4;
+        float h0 = waveHeight(p, t) * vDamp;
+        float hx = waveHeight(p + vec2(e, 0.0), t) * vDamp;
+        float hz = waveHeight(p + vec2(0.0, e), t) * vDamp;
+        float sx = (hx - h0) / e;
+        float sz = (hz - h0) / e;
+
+        // Fine ripple detail (fragment-only, analytic derivatives): tilts the
+        // normal up to ~40° so sun glints appear on wave faces from any angle
+        // without needing finer geometry.
+        float ph1 = p.x * 2.1 - p.y * 1.3 + t * 2.4;
+        float ph2 = p.x * 1.4 + p.y * 2.6 - t * 1.9;
+        float ph3 = (p.x - p.y) * 3.1 + t * 3.0;
+        sx += vDamp * (0.210 * cos(ph1) + 0.112 * cos(ph2) + 0.186 * cos(ph3));
+        sz += vDamp * (-0.130 * cos(ph1) + 0.208 * cos(ph2) - 0.186 * cos(ph3));
+        vec3 N = normalize(vec3(-sx, 1.0, -sz));
+        float slope = length(vec2(sx, sz));
+
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 L = normalize(uLightPos - vWorldPos);
+        vec3 Hv = normalize(L + V);
+        float ndh = max(dot(N, Hv), 0.0);
+        // Sharp sun sparkle + medium sheen + broad lobe (reads from above too).
+        float spec = pow(ndh, 70.0) * 3.0 + pow(ndh, 18.0) * 0.45 + pow(ndh, 6.0) * 0.14;
+        float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+
+        // Crest shading + fine chop sparkle (the old interference look, now
+        // concentrated on the steep, light-facing wave faces).
+        float crest = clamp(h0 * 1.1 + 0.5, 0.0, 1.0);
+        float chop = waveHeight(p * 2.3 + vec2(4.0, -3.0), t * 1.4) * 1.7 + 0.5;
+        float sparkle = pow(smoothstep(0.55, 1.0, chop), 2.0) * (0.30 + 2.2 * slope);
+
+        vec3 col = mix(uDeep * 0.45, uDeep * 1.75, crest);
+        col += uGlint * (spec + fres * 0.30 + sparkle * 0.25);
+
+        // Meniscus: bright band + faint halo where the surface meets the glass.
+        float dEdge = min(32.0 - abs(vWorldPos.x), 18.0 - abs(vWorldPos.z));
+        float meniscus = 1.0 - smoothstep(0.0, 1.25, dEdge);
+        float halo = (1.0 - smoothstep(0.0, 5.0, dEdge)) * 0.28;
+        col += uGlint * (meniscus * 0.85 + halo);
+
+        float a = 0.30 + crest * 0.06 + sparkle * 0.06 + fres * 0.30
+                + meniscus * 0.45 + halo * 0.15 + spec * 0.55;
+
+        if (!gl_FrontFacing) {
+          // Underside (the side view): dark teal body with moving silver
+          // sparkle and a grazing-angle glow — water seen from below.
+          vec3 under = uDeep * 0.45 + uGlint * (0.06 + sparkle * 0.55 + fres * 0.35 + spec * 0.5);
+          col = mix(col, under, 0.75);
+          a *= 0.9;
+        }
+
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.92) * uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const water = new THREE.Mesh(waterGeo, waterMat);
+  water.position.y = 33.2; // intended waterline
+  water.renderOrder = 3;
+  add(water);
+
+  // Faint 'under-surface' darkening band just below the waterline, hugging the
+  // inside of each glass wall — the classic aquarium waterline stain, with a
+  // thin wet-bright line right at the top. One shared geometry + material.
+  const skirtGeo = new THREE.PlaneGeometry(1, 2.1);
+  const skirtMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uOpacity: { value: DAY.waterline },
+      uColor: { value: new THREE.Color(0x05202f) },
+      uLineColor: { value: new THREE.Color(0xbfeaff) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -267,38 +400,36 @@ export function initEffects(scene, renderer, camera) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uTime;
       uniform float uOpacity;
-      uniform vec3 uDeep;
-      uniform vec3 uGlint;
+      uniform vec3 uColor;
+      uniform vec3 uLineColor;
       varying vec2 vUv;
       void main() {
-        vec2 p = (vUv - 0.5) * vec2(64.0, 36.0);
-        float t = uTime;
-        // Sum of moving sines -> interference brightness.
-        float w = 0.0;
-        w += sin(p.x * 0.55 + t * 1.15);
-        w += sin(p.y * 0.85 - t * 0.95);
-        w += sin((p.x + p.y) * 0.31 + t * 0.65);
-        w += sin(length(p - vec2(8.0, -6.0)) * 0.42 - t * 0.85);
-        w += sin(length(p + vec2(10.0, 5.0)) * 0.33 + t * 0.55);
-        w += sin(p.x * 1.7 - p.y * 1.1 + t * 1.9) * 0.5;
-        float interference = w / 5.5;
-        float glint = pow(smoothstep(0.35, 0.95, interference), 2.0);
-        float sheen = 0.5 + 0.5 * sin(p.x * 0.2 + p.y * 0.3 + t * 0.4);
-        float a = (0.14 + 0.08 * sheen + glint * 0.5) * uOpacity;
-        vec3 col = mix(uDeep, uGlint, clamp(glint * 1.2 + sheen * 0.12, 0.0, 1.0));
-        vec2 edge = smoothstep(0.0, 0.045, vUv) * (1.0 - smoothstep(0.955, 1.0, vUv));
-        gl_FragColor = vec4(col, clamp(a, 0.0, 0.8) * edge.x * edge.y);
+        float fade = smoothstep(0.0, 0.02, vUv.x) * (1.0 - smoothstep(0.98, 1.0, vUv.x));
+        float stain = pow(vUv.y, 1.8) * 0.5;       // dark band below the line
+        float line = smoothstep(0.88, 1.0, vUv.y); // wet bright line at the top
+        float a = clamp(stain + line * 0.4, 0.0, 0.9) * fade * uOpacity;
+        if (a < 0.004) discard;
+        vec3 col = mix(uColor, uLineColor, line * 0.75);
+        gl_FragColor = vec4(col, a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
-  const water = new THREE.Mesh(waterGeo, waterMat);
-  water.rotation.x = -Math.PI / 2;
-  water.position.y = 33.2;
-  water.renderOrder = 3;
-  add(water);
+  const skirtDefs = [
+    { x: 0, z: 17.9, ry: 0, sx: 64 },
+    { x: 0, z: -17.9, ry: Math.PI, sx: 64 },
+    { x: -31.9, z: 0, ry: Math.PI / 2, sx: 36 },
+    { x: 31.9, z: 0, ry: -Math.PI / 2, sx: 36 },
+  ];
+  for (const def of skirtDefs) {
+    const m = new THREE.Mesh(skirtGeo, skirtMat);
+    m.position.set(def.x, 32.15, def.z); // spans y 31.1 .. 33.2 (the waterline)
+    m.rotation.y = def.ry;
+    m.scale.x = def.sx;
+    m.renderOrder = 3;
+    add(m);
+  }
 
   // ------------------------------------------------------ bubbles + snow mat
   const bubbleTex = makeRadialSprite([
@@ -481,6 +612,9 @@ export function initEffects(scene, renderer, camera) {
     backdropMat.uniforms.uBottom.value.lerpColors(DAY.gradBottom, NIGHT.gradBottom, b);
     causticsMat.uniforms.uIntensity.value = THREE.MathUtils.lerp(DAY.caustics, NIGHT.caustics, b);
     waterMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.water, NIGHT.water, b);
+    waterMat.uniforms.uDeep.value.lerpColors(DAY.waterDeep, NIGHT.waterDeep, b);
+    waterMat.uniforms.uGlint.value.lerpColors(DAY.waterGlint, NIGHT.waterGlint, b);
+    skirtMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.waterline, NIGHT.waterline, b);
     bubbleMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.bubbles, NIGHT.bubbles, b);
     snowMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(DAY.snow, NIGHT.snow, b);
   }
@@ -526,6 +660,7 @@ export function initEffects(scene, renderer, camera) {
     backdropGeo.dispose(); backdropMat.dispose();
     causticsGeo.dispose(); causticsMat.dispose();
     waterGeo.dispose(); waterMat.dispose();
+    skirtGeo.dispose(); skirtMat.dispose();
     rayGeo.dispose();
     for (const r of rays) r.material.dispose();
     bubbleGeo.dispose(); bubbleMat.dispose(); bubbleTex.dispose();
