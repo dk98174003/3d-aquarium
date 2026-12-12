@@ -54,7 +54,7 @@ export function initEffects(scene, renderer, camera) {
     keyIntensity: 1.5,
     fillIntensity: 0.35,
     lampIntensity: 0.0,
-    caustics: 0.18,
+    caustics: 0.11,
     rays: 1.0,
     water: 1.0,
     waterDeep: new THREE.Color(0x0e5473),
@@ -77,7 +77,7 @@ export function initEffects(scene, renderer, camera) {
     keyIntensity: 0.45,
     fillIntensity: 0.0,
     lampIntensity: 220.0, // physical falloff (decay 2) at cm scale
-    caustics: 0.05,
+    caustics: 0.03,
     rays: 0.12,
     water: 0.45,
     waterDeep: new THREE.Color(0x06293f),
@@ -155,7 +155,7 @@ export function initEffects(scene, renderer, camera) {
     uniforms: {
       uTime: { value: 0 },
       uIntensity: { value: DAY.caustics },
-      uColor: { value: new THREE.Color(0xbfe9ff) },
+      uColor: { value: new THREE.Color(0x9fd4f2) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -191,8 +191,8 @@ export function initEffects(scene, renderer, camera) {
         float t = uTime * 0.55;
         float c = causticWeb(vUv * 5.0, t) * 0.75
                 + causticWeb(vUv * 8.0 + 2.3, t * 0.75 + 4.0) * 0.55;
-        vec2 edge = smoothstep(0.0, 0.1, vUv) * (1.0 - smoothstep(0.9, 1.0, vUv));
-        float a = clamp(c * uIntensity * 3.0, 0.0, 1.0) * edge.x * edge.y;
+        vec2 edge = smoothstep(0.0, 0.22, vUv) * (1.0 - smoothstep(0.78, 1.0, vUv));
+        float a = clamp(c * uIntensity * 2.2, 0.0, 1.0) * edge.x * edge.y;
         gl_FragColor = vec4(uColor * a, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -200,7 +200,10 @@ export function initEffects(scene, renderer, camera) {
   });
   const caustics = new THREE.Mesh(causticsGeo, causticsMat);
   caustics.rotation.x = -Math.PI / 2;
-  caustics.position.y = 1.9; // above the sand (0..1.4) — never z-fought
+  // Hugs the sand (mounds ≤ ~1.0): dim + cyan + low reads as light projected
+  // on the floor. High or bright it reads as a second water surface near the
+  // bottom (user-reported on mobile).
+  caustics.position.y = 0.62;
   caustics.renderOrder = 1;
   add(caustics);
 

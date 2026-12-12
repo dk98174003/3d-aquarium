@@ -608,7 +608,7 @@ function createFishSystem(scene) {
       const band = new THREE.CylinderGeometry(0.425, 0.425, 0.13, 14).toNonIndexed();
       band.translate(0, 0.135, 0);
       paint(band, () => [0.78, 0.14, 0.2]);
-      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67 });
+      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67, w: 1.12 });
     }
     { // party cone with pompom (height segments + flat facets = real stripes)
       const cone = new THREE.ConeGeometry(0.42, 0.82, 12, 6).toNonIndexed();
@@ -620,7 +620,7 @@ function createFishSystem(scene) {
       const pom = new THREE.SphereGeometry(0.13, 8, 6).toNonIndexed();
       pom.translate(0, 0.88, 0);
       paint(pom, () => [1, 0.85, 0.25]);
-      defs.push({ geo: mergeParts([cone, pom]), h: 1.0 });
+      defs.push({ geo: mergeParts([cone, pom]), h: 1.0, w: 0.84 });
     }
     { // sailor cap
       const dome = new THREE.SphereGeometry(0.46, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).toNonIndexed();
@@ -630,7 +630,7 @@ function createFishSystem(scene) {
       const band = new THREE.CylinderGeometry(0.47, 0.47, 0.1, 12).toNonIndexed();
       band.translate(0, 0.05, 0);
       paint(band, () => [0.13, 0.2, 0.5]);
-      defs.push({ geo: mergeParts([dome, band]), h: 0.31 });
+      defs.push({ geo: mergeParts([dome, band]), h: 0.31, w: 0.94 });
     }
     return defs;
   }
@@ -641,8 +641,11 @@ function createFishSystem(scene) {
     const cfg = species[f.si].cfg;
     const t = hatTypes[hatIdx];
     const mesh = new THREE.Mesh(t.geo, hatMat);
-    // hat ≈ 16–22% of body length
-    const s = THREE.MathUtils.clamp((2 * cfg.bz) * rand(0.16, 0.22) / t.h, 0.3, 3.5);
+    // Hats must read on phones: ≥ ~0.9 world units tall, up to ~35% of body
+    // length, and never wider than half the fish (per-hat width cap t.w).
+    const bodyLen = 2 * cfg.bz;
+    const targetH = THREE.MathUtils.clamp(bodyLen * 0.35, 0.9, 2.2);
+    const s = THREE.MathUtils.clamp(Math.min(targetH / t.h, (bodyLen * 0.5) / t.w), 0.25, 8);
     mesh.scale.setScalar(s);
     // perch on the head (just behind the eyes), base sunk into the body so
     // it reads as worn rather than floating
@@ -721,8 +724,11 @@ function createFishSystem(scene) {
     for (let j = 0; j < species[i].cfg.quota; j++) spawnFish(i);
   }
 
-  // hand-pick a handful of hat-wearers, spread across species and schools
-  const hatPlan = [[0, 0], [1, 1], [2, 2], [4, 0], [5, 1], [6, 2]]; // [species, hat]
+  // Hat-wearers: one or two per species (9 total) so somebody always shows
+  // a cap — incl. the bottom-dwelling cory where eyes are near the sand.
+  const hatPlan = [
+    [0, 0], [0, 1], [1, 1], [2, 2], [3, 2], [4, 0], [5, 1], [6, 2], [7, 1],
+  ]; // [species, hat]
   for (const [si, hi] of hatPlan) {
     const f = fishes.find((g) => g.si === si);
     if (f) addHat(f, hi);
@@ -1773,7 +1779,7 @@ function initEffects(scene, renderer, camera) {
     keyIntensity: 1.5,
     fillIntensity: 0.35,
     lampIntensity: 0.0,
-    caustics: 0.18,
+    caustics: 0.11,
     rays: 1.0,
     water: 1.0,
     waterDeep: new THREE.Color(0x0e5473),
@@ -1796,7 +1802,7 @@ function initEffects(scene, renderer, camera) {
     keyIntensity: 0.45,
     fillIntensity: 0.0,
     lampIntensity: 220.0, // physical falloff (decay 2) at cm scale
-    caustics: 0.05,
+    caustics: 0.03,
     rays: 0.12,
     water: 0.45,
     waterDeep: new THREE.Color(0x06293f),
@@ -1874,7 +1880,7 @@ function initEffects(scene, renderer, camera) {
     uniforms: {
       uTime: { value: 0 },
       uIntensity: { value: DAY.caustics },
-      uColor: { value: new THREE.Color(0xbfe9ff) },
+      uColor: { value: new THREE.Color(0x9fd4f2) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -1910,8 +1916,8 @@ function initEffects(scene, renderer, camera) {
         float t = uTime * 0.55;
         float c = causticWeb(vUv * 5.0, t) * 0.75
                 + causticWeb(vUv * 8.0 + 2.3, t * 0.75 + 4.0) * 0.55;
-        vec2 edge = smoothstep(0.0, 0.1, vUv) * (1.0 - smoothstep(0.9, 1.0, vUv));
-        float a = clamp(c * uIntensity * 3.0, 0.0, 1.0) * edge.x * edge.y;
+        vec2 edge = smoothstep(0.0, 0.22, vUv) * (1.0 - smoothstep(0.78, 1.0, vUv));
+        float a = clamp(c * uIntensity * 2.2, 0.0, 1.0) * edge.x * edge.y;
         gl_FragColor = vec4(uColor * a, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -1919,7 +1925,10 @@ function initEffects(scene, renderer, camera) {
   });
   const caustics = new THREE.Mesh(causticsGeo, causticsMat);
   caustics.rotation.x = -Math.PI / 2;
-  caustics.position.y = 1.9; // above the sand (0..1.4) — never z-fought
+  // Hugs the sand (mounds ≤ ~1.0): dim + cyan + low reads as light projected
+  // on the floor. High or bright it reads as a second water surface near the
+  // bottom (user-reported on mobile).
+  caustics.position.y = 0.62;
   caustics.renderOrder = 1;
   add(caustics);
 

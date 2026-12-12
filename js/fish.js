@@ -570,7 +570,7 @@ export function createFishSystem(scene) {
       const band = new THREE.CylinderGeometry(0.425, 0.425, 0.13, 14).toNonIndexed();
       band.translate(0, 0.135, 0);
       paint(band, () => [0.78, 0.14, 0.2]);
-      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67 });
+      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67, w: 1.12 });
     }
     { // party cone with pompom (height segments + flat facets = real stripes)
       const cone = new THREE.ConeGeometry(0.42, 0.82, 12, 6).toNonIndexed();
@@ -582,7 +582,7 @@ export function createFishSystem(scene) {
       const pom = new THREE.SphereGeometry(0.13, 8, 6).toNonIndexed();
       pom.translate(0, 0.88, 0);
       paint(pom, () => [1, 0.85, 0.25]);
-      defs.push({ geo: mergeParts([cone, pom]), h: 1.0 });
+      defs.push({ geo: mergeParts([cone, pom]), h: 1.0, w: 0.84 });
     }
     { // sailor cap
       const dome = new THREE.SphereGeometry(0.46, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).toNonIndexed();
@@ -592,7 +592,7 @@ export function createFishSystem(scene) {
       const band = new THREE.CylinderGeometry(0.47, 0.47, 0.1, 12).toNonIndexed();
       band.translate(0, 0.05, 0);
       paint(band, () => [0.13, 0.2, 0.5]);
-      defs.push({ geo: mergeParts([dome, band]), h: 0.31 });
+      defs.push({ geo: mergeParts([dome, band]), h: 0.31, w: 0.94 });
     }
     return defs;
   }
@@ -603,8 +603,11 @@ export function createFishSystem(scene) {
     const cfg = species[f.si].cfg;
     const t = hatTypes[hatIdx];
     const mesh = new THREE.Mesh(t.geo, hatMat);
-    // hat ≈ 16–22% of body length
-    const s = THREE.MathUtils.clamp((2 * cfg.bz) * rand(0.16, 0.22) / t.h, 0.3, 3.5);
+    // Hats must read on phones: ≥ ~0.9 world units tall, up to ~35% of body
+    // length, and never wider than half the fish (per-hat width cap t.w).
+    const bodyLen = 2 * cfg.bz;
+    const targetH = THREE.MathUtils.clamp(bodyLen * 0.35, 0.9, 2.2);
+    const s = THREE.MathUtils.clamp(Math.min(targetH / t.h, (bodyLen * 0.5) / t.w), 0.25, 8);
     mesh.scale.setScalar(s);
     // perch on the head (just behind the eyes), base sunk into the body so
     // it reads as worn rather than floating
@@ -683,8 +686,11 @@ export function createFishSystem(scene) {
     for (let j = 0; j < species[i].cfg.quota; j++) spawnFish(i);
   }
 
-  // hand-pick a handful of hat-wearers, spread across species and schools
-  const hatPlan = [[0, 0], [1, 1], [2, 2], [4, 0], [5, 1], [6, 2]]; // [species, hat]
+  // Hat-wearers: one or two per species (9 total) so somebody always shows
+  // a cap — incl. the bottom-dwelling cory where eyes are near the sand.
+  const hatPlan = [
+    [0, 0], [0, 1], [1, 1], [2, 2], [3, 2], [4, 0], [5, 1], [6, 2], [7, 1],
+  ]; // [species, hat]
   for (const [si, hi] of hatPlan) {
     const f = fishes.find((g) => g.si === si);
     if (f) addHat(f, hi);
