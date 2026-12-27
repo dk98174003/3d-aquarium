@@ -164,7 +164,57 @@ export function createFishSystem(scene) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
     g.computeVertexNormals();
+    // Non-indexed geometry otherwise gets one flat normal per triangle.
+    // Average normals at shared positions so subdivided fins shade smoothly.
+    const pos = g.attributes.position;
+    const nor = g.attributes.normal;
+    const buckets = new Map();
+    for (let i = 0; i < pos.count; i++) {
+      const key = `${pos.getX(i).toFixed(5)},${pos.getY(i).toFixed(5)},${pos.getZ(i).toFixed(5)}`;
+      let b = buckets.get(key);
+      if (!b) {
+        b = [0, 0, 0, 0];
+        buckets.set(key, b);
+      }
+      b[0] += nor.getX(i); b[1] += nor.getY(i); b[2] += nor.getZ(i); b[3]++;
+    }
+    for (let i = 0; i < pos.count; i++) {
+      const key = `${pos.getX(i).toFixed(5)},${pos.getY(i).toFixed(5)},${pos.getZ(i).toFixed(5)}`;
+      const b = buckets.get(key);
+      const length = Math.hypot(b[0], b[1], b[2]);
+      if (length > 1e-8) nor.setXYZ(i, b[0] / length, b[1] / length, b[2] / length);
+    }
+    nor.needsUpdate = true;
     return g;
+  }
+
+  function finSolidTris(tris, thickness) {
+    // Give a planar fin real thickness: two offset surfaces plus closed edges.
+    const h = thickness * 0.5;
+    const shift = (p, dx) => [p[0] + dx, p[1], p[2]];
+    const key = (p) => p.map((v) => v.toFixed(5)).join(',');
+    const edges = new Map();
+    const addEdge = (a, b) => {
+      const ka = key(a), kb = key(b);
+      const k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      if (!edges.has(k)) edges.set(k, { a, b, count: 0 });
+      edges.get(k).count++;
+    };
+    for (const tri of tris) {
+      for (let i = 0; i < 3; i++) addEdge(tri[i], tri[(i + 1) % 3]);
+    }
+    const out = [];
+    for (const tri of tris) {
+      out.push(tri.map((p) => shift(p, h)));
+      out.push(tri.map((p) => shift(p, -h)).reverse());
+    }
+    for (const { a, b, count } of edges.values()) {
+      if (count !== 1) continue;
+      const a0 = shift(a, -h), a1 = shift(a, h);
+      const b0 = shift(b, -h), b1 = shift(b, h);
+      out.push([a0, b0, b1], [a0, b1, a1]);
+    }
+    return out;
   }
 
   function forkTail(L, H) {
@@ -202,6 +252,46 @@ export function createFishSystem(scene) {
     const up = fanTris([[0, 0], [-0.45 * L, 0.75 * H], [-L, 0.6 * H], [-0.9 * L, 0.15 * H], [-0.3 * L, 0.03 * H]]);
     const dn = fanTris([[0, 0], [-0.45 * L, -0.75 * H], [-L, -0.6 * H], [-0.9 * L, -0.15 * H], [-0.3 * L, -0.03 * H]]);
     return up.concat(dn);
+  }
+
+  function curveFin(tris, amount) {
+    // A small out-of-plane ripple gives fins a natural 3D surface while keeping
+    // the root attached to the body. The same triangles drive rays and paint.
+    return tris.map((t) => t.map((p) => {
+      const [x, y, z] = p;
+      const bend = Math.sin(z * 2.7 + y * 1.8) * amount
+        * Math.min(1, Math.abs(z) * 2.5);
+      return [x + bend, y, z];
+    }));
+  }
+
+  function subdivideTris(tris, cuts) {
+    // Subdivide before curving; otherwise a fan remains a few large flat triangles.
+    const out = [];
+    const point = (a, b, c, i, j, n) => {
+      const u = i / n, v = j / n, w = 1 - u - v;
+      return [
+        a[0] * w + b[0] * u + c[0] * v,
+        a[1] * w + b[1] * u + c[1] * v,
+        a[2] * w + b[2] * u + c[2] * v,
+      ];
+    };
+    for (const [a, b, c] of tris) {
+      const n = cuts;
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n - i; j++) {
+          const p00 = point(a, b, c, i, j, n);
+          const p10 = point(a, b, c, i + 1, j, n);
+          const p01 = point(a, b, c, i, j + 1, n);
+          out.push([p00, p10, p01]);
+          if (i + j < n - 1) {
+            const p11 = point(a, b, c, i + 1, j + 1, n);
+            out.push([p10, p11, p01]);
+          }
+        }
+      }
+    }
+    return out;
   }
 
   function pecTris(L) {
@@ -348,7 +438,7 @@ export function createFishSystem(scene) {
 
   // Narrow translucent rays laid over the fan fins. They make tails and dorsal
   // fins read as real fins instead of flat coloured triangles.
-  function finRays(tris, color, width, alpha) {
+  function finRays(tris, color, width, alpha, liftOverride) {
     const verts = [];
     for (const t of tris) {
       const a = new THREE.Vector3(t[0][0], t[0][1], t[0][2]);
@@ -362,7 +452,7 @@ export function createFishSystem(scene) {
       // Keep each ray in the fin plane, then lift it just off both faces.
       // A tiny offset in the old version caused z-fighting and invisible rays.
       const perp = normal.clone().cross(d).normalize().multiplyScalar(width);
-      const lift = Math.max(0.008, width * 0.65);
+      const lift = liftOverride !== undefined ? liftOverride : Math.max(0.008, width * 0.65);
       for (const sign of [1, -1]) {
         const offset = normal.clone().multiplyScalar(lift * sign);
         const aa = a.clone().add(perp).add(offset);
@@ -389,7 +479,7 @@ export function createFishSystem(scene) {
   // tailFade = tail-tip transparency, iris = eye colour.
   const SPECCFG = [
     { // 1. neon tetra — electric blue stripe, red rear, silver body
-      bx: 0.32, by: 0.5, bz: 1.25, eyeR: 0.1,
+      bx: 0.32, by: 0.5, bz: 1.25, eyeR: 0.1, crispColor: true,
       color(x, y, z) {
         const u = z / 1.25, v = y / 0.5, w = Math.abs(x) / 0.32;
         if (w > 0.3 && u > -0.9 && u < 0.95 && Math.abs(v - 0.15) < 0.2) {
@@ -411,7 +501,7 @@ export function createFishSystem(scene) {
       school: 'tight', cruise: 5.5, tailF: 10, tailA: 0.5, turnF: 9, quota: 8, y0: 6, y1: 28,
     },
     { // 2. clownfish — crisp white bands rimmed in black
-      bx: 0.42, by: 0.62, bz: 2.1, eyeR: 0.12,
+      bx: 0.42, by: 0.62, bz: 2.1, eyeR: 0.12, crispColor: true,
       color(x, y, z) {
         const u = z / 2.1;
         for (const c of [0.62, -0.05, -0.72]) {
@@ -450,7 +540,7 @@ export function createFishSystem(scene) {
       school: 'loose', cruise: 3.4, tailF: 7, tailA: 0.4, turnF: 5, quota: 4, y0: 5, y1: 27,
     },
     { // 4. blue tang — royal blue with black palette patch, yellow tail
-      bx: 0.32, by: 1.35, bz: 2.05, eyeR: 0.13,
+      bx: 0.32, by: 1.35, bz: 2.05, eyeR: 0.13, crispColor: true,
       color(x, y, z) {
         const u = z / 2.05, v = y / 1.35;
         let base;
@@ -477,7 +567,7 @@ export function createFishSystem(scene) {
       school: 'loose', cruise: 3.8, tailF: 7.5, tailA: 0.42, turnF: 5.5, quota: 4, y0: 5, y1: 27,
     },
     { // 5. angelfish — tall disc, silver/gold, crisp stripes, long veils
-      bx: 0.26, by: 1.5, bz: 1.5, eyeR: 0.12,
+      bx: 0.26, by: 1.5, bz: 1.5, eyeR: 0.12, crispColor: true,
       color(x, y, z) {
         const u = z / 1.5, v = y / 1.5;
         if (Math.abs(u + 0.55) < 0.085 || Math.abs(u - 0.05) < 0.075 || Math.abs(u - 0.6) < 0.085) return [0.16, 0.13, 0.18];
@@ -558,9 +648,9 @@ export function createFishSystem(scene) {
   // + mirrored pectoral fins. Individuals are clones (shared geo/material).
   function makeSpecies(cfg) {
     // --- opaque body: shaded sphere + detailed eyes
-    const body = new THREE.SphereGeometry(1, 40, 28).toNonIndexed();
+    const body = new THREE.SphereGeometry(1, cfg.crispColor ? 96 : 48, cfg.crispColor ? 64 : 36).toNonIndexed();
     scaleBody(body, cfg.bx, cfg.by, cfg.bz);
-    paintFlat(body, cfg.color);
+    paint(body, cfg.color);
     scaleTexture(body, cfg);
     countershade(body, cfg.by, cfg.shade);
     sheenStreak(body, cfg.sheen !== undefined ? cfg.sheen : 0.1);
@@ -592,6 +682,7 @@ export function createFishSystem(scene) {
       depthWrite: false,
     });
     const geos = [];
+    const finThickness = Math.max(0.018, cfg.bz * 0.012);
 
     const bodyGeo = mergeParts(parts);
     geos.push(bodyGeo);
@@ -603,21 +694,23 @@ export function createFishSystem(scene) {
     // --- dorsal + anal fins on one translucent mesh (they yaw with the body)
     const finParts = [];
     if (cfg.dorsal) {
-      const pts = fanTris(cfg.dorsal);
-      const d = trisGeo(pts);
+      const pts = curveFin(fanTris(cfg.dorsal), 0.12);
+      const solidPts = curveFin(subdivideTris(fanTris(cfg.dorsal), 5), 0.12);
+      const d = trisGeo(finSolidTris(solidPts, finThickness));
       paintFin(d, cfg.dorsalColor || cfg.color, cfg.dorsal, 0.55);
       finParts.push(d);
       const dc = cfg.dorsalColor || cfg.color(0, 0, 0);
-      const rays = finRays(pts, rayColor(dc), Math.max(0.012, cfg.bz * 0.012), 0.82);
+      const rays = finRays(pts, rayColor(dc), Math.max(0.012, cfg.bz * 0.012), 0.82, finThickness * 0.5 + 0.008);
       if (rays) finParts.push(rays);
     }
     if (cfg.anal) {
-      const pts = fanTris(cfg.anal);
-      const a = trisGeo(pts);
+      const pts = curveFin(fanTris(cfg.anal), 0.12);
+      const solidPts = curveFin(subdivideTris(fanTris(cfg.anal), 5), 0.12);
+      const a = trisGeo(finSolidTris(solidPts, finThickness));
       paintFin(a, cfg.analColor || cfg.color, cfg.anal, 0.55);
       finParts.push(a);
       const ac = cfg.analColor || cfg.color(0, 0, 0);
-      const rays = finRays(pts, rayColor(ac), Math.max(0.012, cfg.bz * 0.012), 0.82);
+      const rays = finRays(pts, rayColor(ac), Math.max(0.012, cfg.bz * 0.012), 0.82, finThickness * 0.5 + 0.008);
       if (rays) finParts.push(rays);
     }
     if (finParts.length) {
@@ -629,7 +722,9 @@ export function createFishSystem(scene) {
     }
 
     if (cfg.tailTris) { // tail on its own pivot so it can yaw
-      const tg = trisGeo(cfg.tailTris);
+      const tailTris = curveFin(cfg.tailTris, 0.16);
+      const solidTailTris = curveFin(subdivideTris(cfg.tailTris, 5), 0.16);
+      const tg = trisGeo(finSolidTris(solidTailTris, finThickness));
       tg.computeBoundingBox();
       const L = Math.max(0.001, -tg.boundingBox.min.z);
       const fade = cfg.tailFade !== undefined ? cfg.tailFade : 0.5;
@@ -639,7 +734,7 @@ export function createFishSystem(scene) {
         return [c[0], c[1], c[2], a];
       });
       const tailParts = [tg];
-      const rays = finRays(cfg.tailTris, rayColor(cfg.tailColor(-L * 0.55, 0)), Math.max(0.010, cfg.bz * 0.010), 0.78);
+      const rays = finRays(tailTris, rayColor(cfg.tailColor(-L * 0.55, 0)), Math.max(0.010, cfg.bz * 0.010), 0.78, finThickness * 0.5 + 0.008);
       if (rays) tailParts.push(rays);
       const tailGeo = mergeParts(tailParts);
       geos.push(tailGeo);
@@ -651,14 +746,15 @@ export function createFishSystem(scene) {
     }
 
     if (cfg.pecLen) { // pectoral fins: mirrored pair sharing one geometry
-      const pTris = pecTris(cfg.pecLen);
-      const pg = trisGeo(pTris);
+      const pTris = curveFin(pecTris(cfg.pecLen), 0.06);
+      const solidPTris = curveFin(subdivideTris(pecTris(cfg.pecLen), 4), 0.06);
+      const pg = trisGeo(finSolidTris(solidPTris, finThickness));
       paint4(pg, (x, y, z) => {
         const d = Math.min(1, Math.hypot(x, z) / cfg.pecLen);
         return [cfg.pecColor[0], cfg.pecColor[1], cfg.pecColor[2],
           THREE.MathUtils.clamp(1 - 0.35 * d, 0.55, 1)];
       });
-      const rays = finRays(pTris, rayColor(cfg.pecColor), Math.max(0.008, cfg.pecLen * 0.020), 0.75);
+      const rays = finRays(pTris, rayColor(cfg.pecColor), Math.max(0.008, cfg.pecLen * 0.020), 0.75, finThickness * 0.5 + 0.008);
       const pecGeo = rays ? mergeParts([pg, rays]) : pg;
       geos.push(pecGeo);
       const pecR = new THREE.Mesh(pecGeo, finMat);
