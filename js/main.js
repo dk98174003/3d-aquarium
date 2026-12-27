@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createFishSystem } from './fish.js';
+import { createBottomLife } from './bottom-life.js';
 import { buildEnvironment } from './environment.js';
 import { initEffects } from './effects.js';
 import { initUI } from './ui.js';
@@ -33,6 +34,7 @@ try {
   // Order matters: effects owns background/fog/lights, then environment, fish, UI.
   const effects = initEffects(scene, renderer, camera);
   const env = buildEnvironment(scene);
+  const bottomLife = createBottomLife(scene, env.sandHeight);
   const fish = createFishSystem(scene);
   const ui = initUI({ scene, camera, renderer, controls, fish, effects });
 
@@ -44,6 +46,7 @@ try {
     elapsed += dt;
     effects.update(dt, elapsed);
     env.update(dt, elapsed);
+    bottomLife.update(dt, elapsed);
     fish.update(dt, elapsed);
     ui.update(dt, elapsed);
     controls.update();
@@ -61,8 +64,8 @@ try {
   // Debug/verification handle (used by the headless browser check).
   // step(n) drives the loop synchronously — needed because headless Chrome
   // throttles requestAnimationFrame while the page is not visible.
-  window.__aq = { status: 'ok', fish: fish.count, three: THREE.REVISION };
-  window.__aqDebug = { scene, camera, renderer, controls, fish, env, effects,
+  window.__aq = { status: 'ok', fish: fish.count, crab: bottomLife.crabCount, shrimp: bottomLife.shrimpCount, three: THREE.REVISION };
+  window.__aqDebug = { scene, camera, renderer, controls, fish, env, bottomLife, effects,
                        step: (n = 1) => { for (let i = 0; i < n; i++) tick(1 / 60); },
                        get elapsed() { return elapsed; } };
 

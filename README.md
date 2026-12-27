@@ -10,6 +10,8 @@ Et 3D-aquarium med stimfisk, der kører direkte i browseren — bygget med [Thre
   - Boids-stimming for stimfisk og wander-steering for de store
   - Hale- og finner-animation, blød kvaternion-orientering
   - Rigere look: lyse maver/mørke rygge, metallic-glans, detaljerede øjne og tynde translucente finner; slørhaler på engelfisk/guppy
+  - **Finere detaljer:** glattere kroppe, gællebuer, sidelinjer, små mundpartier, finstråler og diskret skælmønster
+  - **Bundliv:** én lille krabbe med kloser og ben samt to søde små rejer med haler, følehorn og naturlig bevægelse
   - **Naturlige fisk:** ingen hatte eller kostumer — fokus på fiskens naturlige former, farver og bevægelse
   - **Fodring:** tryk `Fodr` eller klik direct i vandet — foderet synker, fiskene jager og spiser
 - **Akvarie-miljø:** sandbund med caustics, glasvægge med ramme og skab, rock, driftwood, halvbegravet amphora og tæt, lagdelt plantage: græs, sværdplanter, røde buske, moskugler plus vallisneria, amazon-sverd, anubias på rock og mos på sten
@@ -35,6 +37,7 @@ index.html        # development-version (loader js/*.js som ES-modules)
 aquarium.html     # single-file bundle — alt inlinet, klar til at dele
 js/main.js        # scene, renderer, kamera, loop
 js/fish.js        # fiskarter, adfærd, fodersystem
+js/bottom-life.js # krabbe og små rejer på sandet
 js/environment.js # sand, glas, planter, udsmykning
 js/effects.js     # lys, tåge, caustics, bobler, dag/nat
 js/ui.js          # dansk overlay-UI

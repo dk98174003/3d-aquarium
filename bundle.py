@@ -11,7 +11,7 @@ import sys
 root = pathlib.Path('/home/knuds/aquarium')
 HEADER = ("import * as THREE from 'three';\n"
           "import { OrbitControls } from 'three/addons/controls/OrbitControls.js';\n")
-ORDER = ['fish.js', 'environment.js', 'effects.js', 'ui.js', 'main.js']
+ORDER = ['fish.js', 'environment.js', 'bottom-life.js', 'effects.js', 'ui.js', 'main.js']
 
 IMPORT_RE = re.compile(r"""^import\s+.*from\s+['"](three|three/addons/[^'"]*|\./[^'"]*)['"];?\s*$""")
 

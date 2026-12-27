@@ -718,5 +718,5 @@ export function buildEnvironment(scene) {
   };
 
   if (scene) scene.add(group);
-  return { group, update, dispose };
+  return { group, update, dispose, sandHeight };
 }

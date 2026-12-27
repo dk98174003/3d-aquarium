@@ -273,6 +273,114 @@ export function createFishSystem(scene) {
     return parts;
   }
 
+  // Fine surface detail: gill arcs, lateral lines and a subtle scale texture.
+  // All parts are merged into the existing per-species geometries, so individuals
+  // still share one draw call and one material.
+  function surfaceX(cfg, y, z, side) {
+    const q = 1 - (y * y) / (cfg.by * cfg.by) - (z * z) / (cfg.bz * cfg.bz);
+    return side * cfg.bx * Math.sqrt(Math.max(0.04, q)) * 0.985;
+  }
+
+  function detailColor(cfg, lighten) {
+    const base = cfg.color(0, -cfg.by * 0.08, cfg.bz * 0.25);
+    return base.map((v) => lighten ? Math.min(1, v * 1.18 + 0.04) : v * 0.78);
+  }
+
+  function scaleTexture(geo, cfg) {
+    if (cfg.scales === false || cfg.bz < 0.8) return geo;
+    const p = geo.attributes.position, c = geo.attributes.color;
+    for (let i = 0; i < p.count; i++) {
+      const u = p.getZ(i) / cfg.bz, v = p.getY(i) / cfg.by;
+      const pattern = Math.sin((u * 15 + Math.abs(v) * 7) * Math.PI)
+        * Math.sin((v * 20 + Math.abs(u) * 5) * Math.PI);
+      const k = 1 + pattern * 0.045;
+      c.setXYZ(i, Math.min(1, c.getX(i) * k), Math.min(1, c.getY(i) * k), Math.min(1, c.getZ(i) * k));
+    }
+    c.needsUpdate = true;
+    return geo;
+  }
+
+  function addBodyDetails(parts, cfg) {
+    if (cfg.details === false) return;
+    const dark = cfg.gillColor || detailColor(cfg, false);
+    const light = cfg.lateralColor || detailColor(cfg, true);
+    const radius = Math.max(0.010, Math.min(cfg.bx, cfg.by) * 0.026);
+    for (const side of [-1, 1]) {
+      const gill = [];
+      for (let i = 0; i <= 6; i++) {
+        const u = i / 6;
+        const y = cfg.by * (0.58 - 1.16 * u);
+        const z = cfg.bz * (0.30 - 0.13 * Math.sin(u * Math.PI));
+        gill.push(new THREE.Vector3(surfaceX(cfg, y, z, side), y, z));
+      }
+      const gillGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(gill), 10, radius, 4, false).toNonIndexed();
+      paint(gillGeo, () => dark);
+      parts.push(gillGeo);
+
+      const line = [];
+      for (let i = 0; i <= 8; i++) {
+        const u = i / 8;
+        const z = cfg.bz * (0.52 - 1.18 * u);
+        const y = -cfg.by * 0.08 + Math.sin(u * Math.PI) * cfg.by * 0.035;
+        line.push(new THREE.Vector3(surfaceX(cfg, y, z, side), y, z));
+      }
+      const lineGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(line), 12, radius * 0.55, 4, false).toNonIndexed();
+      paint(lineGeo, () => light);
+      parts.push(lineGeo);
+    }
+
+    // A tiny dark mouth at the nose gives the fish a readable face in close-up.
+    if (cfg.mouth !== false) {
+      const mouth = new THREE.SphereGeometry(1, 8, 4).toNonIndexed();
+      scaleBody(mouth, cfg.bx * 0.16, cfg.by * 0.045, cfg.bz * 0.035);
+      mouth.translate(0, -cfg.by * 0.16, cfg.bz * 0.985);
+      paint(mouth, () => [0.08, 0.07, 0.07]);
+      parts.push(mouth);
+    }
+  }
+
+  function rayColor(color) {
+    const lum = color[0] * 0.25 + color[1] * 0.55 + color[2] * 0.20;
+    return lum > 0.42
+      ? color.map((v) => v * 0.55)
+      : color.map((v) => Math.min(1, v * 1.35 + 0.12));
+  }
+
+  // Narrow translucent rays laid over the fan fins. They make tails and dorsal
+  // fins read as real fins instead of flat coloured triangles.
+  function finRays(tris, color, width, alpha) {
+    const verts = [];
+    for (const t of tris) {
+      const a = new THREE.Vector3(t[0][0], t[0][1], t[0][2]);
+      const b = new THREE.Vector3(t[1][0], t[1][1], t[1][2]);
+      const c = new THREE.Vector3(t[2][0], t[2][1], t[2][2]);
+      const mid = b.clone().add(c).multiplyScalar(0.5);
+      const d = mid.clone().sub(a);
+      const normal = b.clone().sub(a).cross(c.clone().sub(a));
+      if (d.lengthSq() < 1e-8 || normal.lengthSq() < 1e-8) continue;
+      normal.normalize();
+      // Keep each ray in the fin plane, then lift it just off both faces.
+      // A tiny offset in the old version caused z-fighting and invisible rays.
+      const perp = normal.clone().cross(d).normalize().multiplyScalar(width);
+      const lift = Math.max(0.008, width * 0.65);
+      for (const sign of [1, -1]) {
+        const offset = normal.clone().multiplyScalar(lift * sign);
+        const aa = a.clone().add(perp).add(offset);
+        const ab = a.clone().sub(perp).add(offset);
+        const bb = mid.clone().add(perp).add(offset);
+        const bc = mid.clone().sub(perp).add(offset);
+        verts.push(...aa.toArray(), ...ab.toArray(), ...bb.toArray(),
+          ...ab.toArray(), ...bc.toArray(), ...bb.toArray());
+      }
+    }
+    if (!verts.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    g.computeVertexNormals();
+    paint4(g, () => [color[0], color[1], color[2], alpha]);
+    return g;
+  }
+
   // ------------------------------------------------------------- species
   // bx/by/bz = body half-extents, color(x,y,z) = body vertex colour,
   // dorsal/anal = fan points [z,y], tailTris/tailColor, pec = pectoral fin.
@@ -450,12 +558,14 @@ export function createFishSystem(scene) {
   // + mirrored pectoral fins. Individuals are clones (shared geo/material).
   function makeSpecies(cfg) {
     // --- opaque body: shaded sphere + detailed eyes
-    const body = new THREE.SphereGeometry(1, 24, 18).toNonIndexed();
+    const body = new THREE.SphereGeometry(1, 40, 28).toNonIndexed();
     scaleBody(body, cfg.bx, cfg.by, cfg.bz);
     paintFlat(body, cfg.color);
+    scaleTexture(body, cfg);
     countershade(body, cfg.by, cfg.shade);
     sheenStreak(body, cfg.sheen !== undefined ? cfg.sheen : 0.1);
     const parts = [body, ...buildEyes(cfg)];
+    addBodyDetails(parts, cfg);
     if (cfg.barbels) { // cory catfish: two whisker cones from the snout
       for (const s of [-1, 1]) {
         const b = new THREE.ConeGeometry(0.05, 0.55, 4).toNonIndexed();
@@ -493,14 +603,22 @@ export function createFishSystem(scene) {
     // --- dorsal + anal fins on one translucent mesh (they yaw with the body)
     const finParts = [];
     if (cfg.dorsal) {
-      const d = trisGeo(fanTris(cfg.dorsal));
+      const pts = fanTris(cfg.dorsal);
+      const d = trisGeo(pts);
       paintFin(d, cfg.dorsalColor || cfg.color, cfg.dorsal, 0.55);
       finParts.push(d);
+      const dc = cfg.dorsalColor || cfg.color(0, 0, 0);
+      const rays = finRays(pts, rayColor(dc), Math.max(0.012, cfg.bz * 0.012), 0.82);
+      if (rays) finParts.push(rays);
     }
     if (cfg.anal) {
-      const a = trisGeo(fanTris(cfg.anal));
+      const pts = fanTris(cfg.anal);
+      const a = trisGeo(pts);
       paintFin(a, cfg.analColor || cfg.color, cfg.anal, 0.55);
       finParts.push(a);
+      const ac = cfg.analColor || cfg.color(0, 0, 0);
+      const rays = finRays(pts, rayColor(ac), Math.max(0.012, cfg.bz * 0.012), 0.82);
+      if (rays) finParts.push(rays);
     }
     if (finParts.length) {
       const fg = mergeParts(finParts);
@@ -520,26 +638,33 @@ export function createFishSystem(scene) {
         const a = THREE.MathUtils.clamp(1 - (fade * -z) / L, 0.5, 1);
         return [c[0], c[1], c[2], a];
       });
-      geos.push(tg);
+      const tailParts = [tg];
+      const rays = finRays(cfg.tailTris, rayColor(cfg.tailColor(-L * 0.55, 0)), Math.max(0.010, cfg.bz * 0.010), 0.78);
+      if (rays) tailParts.push(rays);
+      const tailGeo = mergeParts(tailParts);
+      geos.push(tailGeo);
       const pivot = new THREE.Group();
       pivot.name = 'tail';
       pivot.position.z = -cfg.bz * 0.8; // root tucked inside the body taper
-      pivot.add(new THREE.Mesh(tg, finMat));
+      pivot.add(new THREE.Mesh(tailGeo, finMat));
       root.add(pivot);
     }
 
     if (cfg.pecLen) { // pectoral fins: mirrored pair sharing one geometry
-      const pg = trisGeo(pecTris(cfg.pecLen));
+      const pTris = pecTris(cfg.pecLen);
+      const pg = trisGeo(pTris);
       paint4(pg, (x, y, z) => {
         const d = Math.min(1, Math.hypot(x, z) / cfg.pecLen);
         return [cfg.pecColor[0], cfg.pecColor[1], cfg.pecColor[2],
           THREE.MathUtils.clamp(1 - 0.35 * d, 0.55, 1)];
       });
-      geos.push(pg);
-      const pecR = new THREE.Mesh(pg, finMat);
+      const rays = finRays(pTris, rayColor(cfg.pecColor), Math.max(0.008, cfg.pecLen * 0.020), 0.75);
+      const pecGeo = rays ? mergeParts([pg, rays]) : pg;
+      geos.push(pecGeo);
+      const pecR = new THREE.Mesh(pecGeo, finMat);
       pecR.name = 'pecR';
       pecR.position.set(cfg.bx * 0.75, -cfg.by * 0.1, cfg.bz * 0.2);
-      const pecL = new THREE.Mesh(pg, finMat);
+      const pecL = new THREE.Mesh(pecGeo, finMat);
       pecL.name = 'pecL';
       pecL.scale.x = -1;
       pecL.position.set(-cfg.bx * 0.75, -cfg.by * 0.1, cfg.bz * 0.2);
