@@ -218,7 +218,7 @@ export function createBottomLife(scene, sandHeight) {
     const model = new THREE.Group();
     model.name = `shrimp-${index + 1}-model`;
     root.add(model);
-    root.scale.setScalar(1.45);
+    root.scale.setScalar(0.9);
     addMesh(root, sphereGeo, shadowMat, 0, 0.035, 0,
       0.85, 0.045, 0.75, `shrimp-${index + 1}-shadow`);
 
@@ -311,7 +311,7 @@ export function createBottomLife(scene, sandHeight) {
   // (13.5, 13), the foreground carpet, and the front-right rock cluster.
   const crab = makeCrab({
     homeX: -8.0, homeZ: 8.5, yaw: -0.25, phase: 0.4,
-    speed: 0.32, xAmp: 1.15, zAmp: 0.65,
+    speed: 0.38, xAmp: 2.4, zAmp: 1.45,
   });
   const shrimp = [
     makeShrimp({
@@ -353,12 +353,15 @@ export function createBottomLife(scene, sandHeight) {
   }
 
   function updateCrab(c, time) {
-    const x = c.homeX
-      + Math.sin(time * c.speed + c.phase) * c.xAmp
-      + Math.sin(time * 0.17 + c.phase * 1.7) * 0.16;
-    const z = c.homeZ + Math.cos(time * c.speed * 0.83 + c.phase) * c.zAmp;
+    // A continuous ellipse makes the whole crab walk around its home area.
+    // Derivative heading keeps the body pointing along the travel direction.
+    const angle = time * c.speed + c.phase;
+    const x = c.homeX + Math.sin(angle) * c.xAmp;
+    const z = c.homeZ + Math.cos(angle) * c.zAmp;
+    const dx = Math.cos(angle) * c.speed * c.xAmp;
+    const dz = -Math.sin(angle) * c.speed * c.zAmp;
     c.root.position.set(x, perchHeight(x, z, 1.55, 0.10), z);
-    c.root.rotation.y = c.yaw + Math.sin(time * c.speed + c.phase) * 0.34;
+    c.root.rotation.y = Math.atan2(dx, dz) + c.yaw;
 
     // A little non-negative bob keeps the feet above the sand while the body
     // rocks and the jointed legs scuttle.
