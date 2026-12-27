@@ -2084,8 +2084,8 @@ function createBottomLife(scene, sandHeight) {
     const model = new THREE.Group();
     model.name = `shrimp-${index + 1}-model`;
     root.add(model);
-    root.scale.setScalar(0.9);
-    addMesh(root, sphereGeo, shadowMat, 0, 0.035, 0,
+    root.scale.setScalar(SHRIMP_SCALE);
+    const shadow = addMesh(root, sphereGeo, shadowMat, 0, 0.035, 0,
       0.85, 0.045, 0.75, `shrimp-${index + 1}-shadow`);
 
     // The head is at +Z. The abdomen steps down and back into a curled tail,
@@ -2170,23 +2170,49 @@ function createBottomLife(scene, sandHeight) {
       paddle.rotation.x = -0.12;
     }
 
-    return { ...config, root, model, segments, antennae, legs, tail };
+    return { ...config, root, model, segments, antennae, legs, tail, shadow };
   }
 
-  // Fixed homes keep the animals deterministic and away from the amphora at
-  // (13.5, 13), the foreground carpet, and the front-right rock cluster.
+  // Seeded random walkers stay reproducible for testing while choosing new
+  // targets across the open sand. Obstacle radii include the crab's footprint.
+  const SHRIMP_SCALE = 0.45; // 50% smaller than the previous 0.9 scale
+  const CRAB_BOUNDS = Object.freeze({ minX: -28, maxX: 28, minZ: -12, maxZ: 12 });
+  const SHRIMP_BOUNDS = Object.freeze({
+    minX: -27, maxX: 27, minZ: -11, maxZ: 11, minY: 6, maxY: 25,
+  });
+  const CRAB_OBSTACLES = [
+    // Rocks, driftwood and the amphora.
+    [-23, -10, 3.5], [-19.5, -13, 2.5], [-26, -7, 2.0],
+    [20.5, 9.5, 3.2], [23.8, 11.8, 2.2],
+    [24.8, -9.5, 2.8], [21.3, -13, 2.0],
+    [-14.5, -11.5, 3.8], [16.5, -10.5, 3.2], [-24.5, 12, 3.0],
+    [13.5, 13, 3.0],
+    // Tall plant clusters and the foreground carpet.
+    [21.5, 7.5, 2.4], [-20.5, -5.5, 2.2], [17, -13, 2.4],
+    [-12.5, -10, 2.8], [21, -5.5, 2.4], [10.5, 11, 2.4],
+    [-27.5, 10.2, 2.4], [26.5, 1.5, 2.4],
+    [-17.5, -9.5, 2.3], [23.5, 6.5, 2.0], [19, -8, 2.2],
+    [-15.5, -6.5, 2.0], [24.5, -4.5, 2.0],
+    [-24, -11, 2.0], [-26.5, 7, 2.0], [25, -11.5, 2.0],
+    [27, 10.5, 2.0], [-19, 12.5, 2.0], [-9, -12.3, 2.0],
+    [12, -12.6, 2.0], [-27.5, -5, 2.0],
+    [-24.5, 14.4, 4.2], [-18.5, 14.3, 3.8], [-12.5, 14.9, 4.0],
+    [-1.5, 14.6, 3.8], [4.8, 14.4, 3.8], [11, 15.1, 3.7],
+    [17.8, 14, 4.0], [22, 13.8, 3.7], [26.8, 13.4, 3.8],
+  ].map(([x, z, r]) => ({ x, z, r }));
+
   const crab = makeCrab({
     homeX: -8.0, homeZ: 8.5, yaw: -0.25, phase: 0.4,
-    speed: 0.38, xAmp: 2.4, zAmp: 1.45,
+    speed: 1.8, seed: 0xc0b, bounds: CRAB_BOUNDS,
   });
   const shrimp = [
     makeShrimp({
-      homeX: -1.2, homeZ: 9.2, yaw: -0.18, phase: 1.7,
-      speed: 0.42, xAmp: 0.85, zAmp: 0.55,
+      homeX: -1.2, homeZ: 9.2, homeY: 7.0, yaw: -0.18, phase: 1.7,
+      speed: 0.95, seed: 0x5a1, bounds: SHRIMP_BOUNDS,
     }, 0, shrimpMats[0]),
     makeShrimp({
-      homeX: 2.6, homeZ: 9.0, yaw: 0.22, phase: 3.4,
-      speed: 0.38, xAmp: 0.75, zAmp: 0.50,
+      homeX: 2.6, homeZ: 9.0, homeY: 11.0, yaw: 0.22, phase: 3.4,
+      speed: 0.85, seed: 0x5a2, bounds: SHRIMP_BOUNDS,
     }, 1, shrimpMats[1]),
   ];
   group.add(crab.root, shrimp[0].root, shrimp[1].root);
@@ -2209,6 +2235,80 @@ function createBottomLife(scene, sandHeight) {
     return height + clearance;
   }
 
+  function randomFrom(seed) {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function initWanderer(c, y) {
+    c.wanderReady = true;
+    c.rng = randomFrom(c.seed);
+    c.target = null;
+    c.pause = 0;
+    c.root.position.set(c.homeX, y, c.homeZ);
+    c.root.rotation.y = c.yaw;
+  }
+
+  // Check the whole segment, not just its endpoint, so a random target cannot
+  // send the crab straight through a rock, piece of wood or dense planting.
+  function segmentClear(x0, z0, x1, z1, radius) {
+    const vx = x1 - x0;
+    const vz = z1 - z0;
+    const lengthSquared = vx * vx + vz * vz;
+    for (const obstacle of CRAB_OBSTACLES) {
+      const t = lengthSquared > 0
+        ? Math.max(0, Math.min(1,
+          ((obstacle.x - x0) * vx + (obstacle.z - z0) * vz) / lengthSquared))
+        : 0;
+      const dx = obstacle.x - (x0 + t * vx);
+      const dz = obstacle.z - (z0 + t * vz);
+      const clearance = obstacle.r + radius;
+      if (dx * dx + dz * dz < clearance * clearance) return false;
+    }
+    return true;
+  }
+
+  function chooseCrabTarget(c) {
+    const p = c.root.position;
+    const b = c.bounds;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const x = b.minX + c.rng() * (b.maxX - b.minX);
+      const z = b.minZ + c.rng() * (b.maxZ - b.minZ);
+      if (Math.hypot(x - p.x, z - p.z) < 5) continue;
+      if (!segmentClear(p.x, p.z, x, z, 1.65)) continue;
+      c.target = { x, z };
+      c.targetLife = Math.hypot(x - p.x, z - p.z) / c.speed + 1 + c.rng() * 2;
+      return;
+    }
+    // A blocked random sample is simply retried after a short pause.
+    c.target = { x: p.x, z: p.z };
+    c.targetLife = 1 + c.rng();
+  }
+
+  function chooseShrimpTarget(s) {
+    const p = s.root.position;
+    const b = s.bounds;
+    for (let attempt = 0; attempt < 48; attempt++) {
+      const x = b.minX + s.rng() * (b.maxX - b.minX);
+      const z = b.minZ + s.rng() * (b.maxZ - b.minZ);
+      const y = Math.max(
+        b.minY + s.rng() * (b.maxY - b.minY),
+        groundAt(x, z) + 2.0,
+      );
+      if (Math.hypot(x - p.x, y - p.y, z - p.z) < 4) continue;
+      s.target = { x, y, z };
+      s.targetLife = Math.hypot(x - p.x, y - p.y, z - p.z) / s.speed + 1 + s.rng() * 2;
+      return;
+    }
+    s.target = { x: p.x, y: p.y, z: p.z };
+    s.targetLife = 1 + s.rng();
+  }
+
   function animateLeg(leg, time, speed, amplitude) {
     leg.upper.rotation.z = leg.baseUpper
       + Math.sin(time * speed + leg.phase) * amplitude;
@@ -2218,16 +2318,37 @@ function createBottomLife(scene, sandHeight) {
       + Math.sin(time * speed * 0.55 + leg.phase) * amplitude * 0.25;
   }
 
-  function updateCrab(c, time) {
-    // A continuous ellipse makes the whole crab walk around its home area.
-    // Derivative heading keeps the body pointing along the travel direction.
-    const angle = time * c.speed + c.phase;
-    const x = c.homeX + Math.sin(angle) * c.xAmp;
-    const z = c.homeZ + Math.cos(angle) * c.zAmp;
-    const dx = Math.cos(angle) * c.speed * c.xAmp;
-    const dz = -Math.sin(angle) * c.speed * c.zAmp;
-    c.root.position.set(x, perchHeight(x, z, 1.55, 0.10), z);
-    c.root.rotation.y = Math.atan2(dx, dz) + c.yaw;
+  function updateCrab(c, time, dt) {
+    const step = Math.min(Math.max(Number(dt) || 0, 0), 0.05);
+    if (!c.wanderReady) {
+      initWanderer(c, perchHeight(c.homeX, c.homeZ, 1.55, 0.10));
+      chooseCrabTarget(c);
+    }
+    const p = c.root.position;
+    if (c.pause > 0) {
+      c.pause -= step;
+    } else if (c.target) {
+      const dx = c.target.x - p.x;
+      const dz = c.target.z - p.z;
+      const distance = Math.hypot(dx, dz);
+      c.targetLife -= step;
+      if (distance < 0.2 || c.targetLife <= 0) {
+        c.target = null;
+        c.pause = 0.25 + c.rng() * 1.1;
+      } else {
+        const move = Math.min(distance, c.speed * step);
+        p.x += (dx / distance) * move;
+        p.z += (dz / distance) * move;
+        const desired = Math.atan2(dx, dz);
+        const delta = Math.atan2(
+          Math.sin(desired - c.root.rotation.y),
+          Math.cos(desired - c.root.rotation.y),
+        );
+        c.root.rotation.y += delta * Math.min(1, step * 5);
+      }
+    }
+    if (!c.target && c.pause <= 0) chooseCrabTarget(c);
+    p.y = perchHeight(p.x, p.z, 1.55, 0.10);
 
     // A little non-negative bob keeps the feet above the sand while the body
     // rocks and the jointed legs scuttle.
@@ -2251,17 +2372,52 @@ function createBottomLife(scene, sandHeight) {
     }
   }
 
-  function updateShrimp(s, time) {
-    const x = s.homeX
-      + Math.sin(time * s.speed + s.phase) * s.xAmp
-      + Math.sin(time * 0.21 + s.phase * 1.3) * 0.12;
-    const z = s.homeZ + Math.cos(time * s.speed * 0.79 + s.phase) * s.zAmp;
-    s.root.position.set(x, perchHeight(x, z, 0.90, 0.14), z);
-    s.root.rotation.y = s.yaw + Math.sin(time * s.speed + s.phase) * 0.25;
+  function updateShrimp(s, time, dt) {
+    const step = Math.min(Math.max(Number(dt) || 0, 0), 0.05);
+    if (!s.wanderReady) {
+      initWanderer(s, s.homeY);
+      chooseShrimpTarget(s);
+    }
+    const p = s.root.position;
+    if (s.pause > 0) {
+      s.pause -= step;
+    } else if (s.target) {
+      const dx = s.target.x - p.x;
+      const dy = s.target.y - p.y;
+      const dz = s.target.z - p.z;
+      const distance = Math.hypot(dx, dy, dz);
+      s.targetLife -= step;
+      if (distance < 0.18 || s.targetLife <= 0) {
+        s.target = null;
+        s.pause = 0.2 + s.rng() * 0.9;
+      } else {
+        const move = Math.min(distance, s.speed * step);
+        p.x += (dx / distance) * move;
+        p.y += (dy / distance) * move;
+        p.z += (dz / distance) * move;
+        p.y = Math.max(p.y, groundAt(p.x, p.z) + 2.0);
+        const desired = Math.atan2(dx, dz);
+        const delta = Math.atan2(
+          Math.sin(desired - s.root.rotation.y),
+          Math.cos(desired - s.root.rotation.y),
+        );
+        s.root.rotation.y += delta * Math.min(1, step * 4);
+      }
+    }
+    if (!s.target && s.pause <= 0) chooseShrimpTarget(s);
+    const floorY = groundAt(p.x, p.z);
+    if (s.shadow) s.shadow.position.y = (floorY + 0.04 - p.y) / SHRIMP_SCALE;
+    const vertical = s.target ? s.target.y - p.y : 0;
+    const horizontal = s.target
+      ? Math.hypot(s.target.x - p.x, s.target.z - p.z)
+      : 1;
+    const swimPitch = s.target
+      ? Math.atan2(vertical, Math.max(horizontal, 0.001)) * 0.25
+      : 0;
 
     s.model.position.y = 0.02 + (Math.sin(time * 3.8 + s.phase) * 0.5 + 0.5) * 0.025;
     s.model.rotation.z = Math.sin(time * 1.9 + s.phase) * 0.045;
-    s.model.rotation.x = -0.04 + Math.sin(time * 1.5 + s.phase) * 0.025;
+    s.model.rotation.x = -0.04 + Math.sin(time * 1.5 + s.phase) * 0.025 - swimPitch;
 
     for (const segment of s.segments) {
       segment.mesh.position.y = segment.y
@@ -2284,9 +2440,9 @@ function createBottomLife(scene, sandHeight) {
       ? elapsed
       : lastTime + Math.min(Math.max(Number(dt) || 0, 0), 0.05);
     lastTime = time;
-    updateCrab(crab, time);
-    updateShrimp(shrimp[0], time);
-    updateShrimp(shrimp[1], time);
+    updateCrab(crab, time, dt);
+    updateShrimp(shrimp[0], time, dt);
+    updateShrimp(shrimp[1], time, dt);
   }
 
   function dispose() {
@@ -2298,7 +2454,7 @@ function createBottomLife(scene, sandHeight) {
   }
 
   update(0, 0);
-  return { group, update, dispose, crabCount: 1, shrimpCount: 2 };
+  return { group, update, dispose, crabCount: 1, shrimpCount: 2, crab, shrimp };
 }
 
 /* ===== effects.js ===== */
