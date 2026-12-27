@@ -315,6 +315,8 @@ export function createBottomLife(scene, sandHeight) {
     minX: -27, maxX: 27, minZ: -11, maxZ: 11, minY: 6, maxY: 25,
   });
   const CRAB_OBSTACLES = [
+    // Sunken pirate ship hull at the back centre.
+    [-4, -13.5, 2], [0, -13.5, 2], [4, -13.5, 2],
     // Rocks, driftwood and the amphora.
     [-23, -10, 3.5], [-19.5, -13, 2.5], [-26, -7, 2.0],
     [20.5, 9.5, 3.2], [23.8, 11.8, 2.2],
