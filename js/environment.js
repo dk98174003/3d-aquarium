@@ -116,12 +116,12 @@ export function buildEnvironment(scene) {
   // ------------------------------------------------------------- materials
   const matSand = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   const matGlass = new THREE.MeshPhongMaterial({
-    color: 0x9fd8ef, transparent: true, opacity: 0.09, side: THREE.DoubleSide,
-    depthWrite: false, shininess: 100, specular: 0x2e4a5a,
+    color: 0x9fd8ef, transparent: true, opacity: 0.12, side: THREE.DoubleSide,
+    depthWrite: false, shininess: 120, specular: 0x6fa8c0,
   });
-  const matFrame = new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.55, metalness: 0.35 });
-  const matCab = new THREE.MeshStandardMaterial({ color: 0x2a1c11, roughness: 0.85 });
-  const matCabTop = new THREE.MeshStandardMaterial({ color: 0x33241a, roughness: 0.75 });
+  const matFrame = new THREE.MeshStandardMaterial({ color: 0x1b2530, roughness: 0.48, metalness: 0.45 });
+  const matCab = new THREE.MeshStandardMaterial({ color: 0x3a281a, roughness: 0.82, emissive: 0x24160d, emissiveIntensity: 0.5 });
+  const matCabTop = new THREE.MeshStandardMaterial({ color: 0x45301f, roughness: 0.75, emissive: 0x2b1b10, emissiveIntensity: 0.35 });
   const matRockA = new THREE.MeshStandardMaterial({ color: 0x8b8680, roughness: 0.9 });
   const matRockB = new THREE.MeshStandardMaterial({ color: 0x7a6a55, roughness: 0.9 });
   const matDrift = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });

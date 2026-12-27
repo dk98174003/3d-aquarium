@@ -10,10 +10,11 @@ Et 3D-aquarium med stimfisk, der kører direkte i browseren — bygget med [Thre
   - Boids-stimming for stimfisk og wander-steering for de store
   - Hale- og finner-animation, blød kvaternion-orientering
   - Rigere look: lyse maver/mørke rygge, metallic-glans, detaljerede øjne og tynde translucente finner; slørhaler på engelfisk/guppy
-  - **Små kapper:** et udvalgte fisk bærer mini tophat, partyconus eller matroskasket
+  - **Naturlige fisk:** ingen hatte eller kostumer — fokus på fiskens naturlige former, farver og bevægelse
   - **Fodring:** tryk `Fodr` eller klik direct i vandet — foderet synker, fiskene jager og spiser
 - **Akvarie-miljø:** sandbund med caustics, glasvægge med ramme og skab, rock, driftwood, halvbegravet amphora og tæt, lagdelt plantage: græs, sværdplanter, røde buske, moskugler plus vallisneria, amazon-sverd, anubias på rock og mos på sten
-- **Atmosfære:** dag/nat-tilstand med glat crossfade, gudstråler, bobesøjler, marine snow og animeret overflade — bølgende vandlinje med glint, menisk og vandflade-mappe mod glasset
+- **Atmosfære:** dag/nat-tilstand med glat crossfade, bløde godstråler, flere bobler, marine snow og animeret overflade — bølgende vandlinje med glint, menisk og vandflade-mappe mod glasset
+- **Mobilvenligt UI:** glaspanelet kan klappes sammen på telefonen, så akvariet får mest plads
 - **Dansk UI:** glassmorphism-panel med fisketæller (8–80), nat/dag-toggle og FPS-tæller — mobil-venligt
 
 ## Kørsel

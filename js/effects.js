@@ -42,26 +42,26 @@ export function initEffects(scene, renderer, camera) {
 
   // ------------------------------------------------------------- mode targets
   const DAY = {
-    bg: new THREE.Color(0x0a3550),
-    fogColor: new THREE.Color(0x0b3a56),
-    fogDensity: 0.0075,
-    gradTop: new THREE.Color(0x1b6c96),
-    gradBottom: new THREE.Color(0x052a40),
-    hemiSky: new THREE.Color(0x8ec9e8),
-    hemiGround: new THREE.Color(0x30402e),
-    hemiIntensity: 0.9,
-    keyColor: new THREE.Color(0xfff1d6),
-    keyIntensity: 1.5,
-    fillIntensity: 0.35,
+    bg: new THREE.Color(0x082f49),
+    fogColor: new THREE.Color(0x0b3d58),
+    fogDensity: 0.0068,
+    gradTop: new THREE.Color(0x237fa6),
+    gradBottom: new THREE.Color(0x042b42),
+    hemiSky: new THREE.Color(0xa0d9ed),
+    hemiGround: new THREE.Color(0x29452f),
+    hemiIntensity: 1.0,
+    keyColor: new THREE.Color(0xffe8c4),
+    keyIntensity: 1.65,
+    fillIntensity: 0.42,
     lampIntensity: 0.0,
-    caustics: 0.11,
-    rays: 1.0,
+    caustics: 0.13,
+    rays: 0.85,
     water: 1.0,
-    waterDeep: new THREE.Color(0x0e5473),
-    waterGlint: new THREE.Color(0xeaffff),
+    waterDeep: new THREE.Color(0x0d5b78),
+    waterGlint: new THREE.Color(0xf0ffff),
     waterline: 0.60,
-    bubbles: 0.85,
-    snow: 0.30,
+    bubbles: 0.75,
+    snow: 0.36,
   };
 
   const NIGHT = {
@@ -220,8 +220,8 @@ export function initEffects(scene, renderer, camera) {
     uniform vec3 uColor;
     varying vec2 vUv;
     void main() {
-      float edge = smoothstep(0.0, 0.38, vUv.x) * (1.0 - smoothstep(0.62, 1.0, vUv.x));
-      float fall = pow(vUv.y, 1.7); // brightest near the surface, fades to sand
+      float edge = smoothstep(0.0, 0.52, vUv.x) * (1.0 - smoothstep(0.48, 1.0, vUv.x));
+      float fall = pow(vUv.y, 1.9); // soft, diffused falloff toward the sand
       float a = edge * fall * uOpacity;
       gl_FragColor = vec4(uColor * a, 1.0);
       #include <tonemapping_fragment>
@@ -505,7 +505,7 @@ export function initEffects(scene, renderer, camera) {
     { x: -26, z: -13 },
     { x: 24, z: 12 },
   ];
-  const BUBBLE_COUNT = 60;
+  const BUBBLE_COUNT = 84;
   const bubblePos = new Float32Array(BUBBLE_COUNT * 3);
   const bubbleSize = new Float32Array(BUBBLE_COUNT);
   const bubbleState = new Array(BUBBLE_COUNT);
@@ -513,12 +513,12 @@ export function initEffects(scene, renderer, camera) {
   function respawnBubble(i, scatter) {
     const s = bubbleState[i];
     const e = EMITTERS[s.emitter];
-    s.speed = 1.5 + Math.random() * 1.5;
+    s.speed = 1.1 + Math.random() * 1.8;
     s.phase = Math.random() * Math.PI * 2;
     s.freq = 1.4 + Math.random() * 2.0;
-    s.amp = 0.5 + Math.random() * 1.3;
-    s.ox = (Math.random() - 0.5) * 1.8;
-    s.oz = (Math.random() - 0.5) * 1.8;
+    s.amp = 0.35 + Math.random() * 1.25;
+    s.ox = (Math.random() - 0.5) * 2.4;
+    s.oz = (Math.random() - 0.5) * 2.4;
     bubblePos[i * 3] = e.x + s.ox;
     bubblePos[i * 3 + 1] = scatter ? 1.0 + Math.random() * 30.0 : 0.9 + Math.random() * 0.5;
     bubblePos[i * 3 + 2] = e.z + s.oz;
@@ -526,7 +526,7 @@ export function initEffects(scene, renderer, camera) {
 
   for (let i = 0; i < BUBBLE_COUNT; i++) {
     bubbleState[i] = { emitter: i % 2, speed: 2, phase: 0, freq: 2, amp: 1, ox: 0, oz: 0 };
-    bubbleSize[i] = 0.35 + Math.random() * 0.75;
+    bubbleSize[i] = 0.22 + Math.random() * 0.78;
     respawnBubble(i, true);
   }
 
@@ -541,7 +541,7 @@ export function initEffects(scene, renderer, camera) {
   add(bubblePoints);
 
   // -------------------------------------------------------------- marine snow
-  const SNOW_COUNT = 250;
+  const SNOW_COUNT = 320;
   const snowPos = new Float32Array(SNOW_COUNT * 3);
   const snowSize = new Float32Array(SNOW_COUNT);
   const snowDrift = new Float32Array(SNOW_COUNT * 2);

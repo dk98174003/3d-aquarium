@@ -2,8 +2,9 @@
 //
 // Everything is generated in code: bodies from scaled spheres, fins from
 // triangle fans, colouring via per-vertex colours, motion via boids +
-// wandering steering, plus a feeding system with sinking pellets and a
-// handful of fish wearing tiny procedural hats ("små kapper").
+// wandering steering, plus a feeding system with sinking pellets.
+// Fish are intentionally free of costumes: the aquarium keeps the focus on
+// natural shapes, colour and movement.
 // Model convention: nose points toward +Z, tail toward -Z.
 // The only dependency is the shared three.js module provided by index.html.
 
@@ -551,75 +552,6 @@ export function createFishSystem(scene) {
   const species = SPECCFG.map(makeSpecies);
   const schoolLists = species.map((sp) => (sp.cfg.school ? [] : null));
 
-  // ------------------------------------------------------------------ hats
-  // Tiny procedural hats ("små kapper"): mini top hat, party cone, sailor
-  // cap. Shared geometries + one material; cloned meshes parented to the
-  // fish root so they follow orientation and bob with the swim motion.
-  const hatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.3 });
-
-  function buildHats() {
-    const defs = [];
-    { // mini top hat
-      const brim = new THREE.CylinderGeometry(0.5, 0.56, 0.07, 14).toNonIndexed();
-      brim.translate(0, 0.035, 0);
-      paint(brim, () => [0.1, 0.1, 0.12]);
-      const crown = new THREE.CylinderGeometry(0.36, 0.41, 0.6, 14).toNonIndexed();
-      crown.translate(0, 0.37, 0);
-      paint(crown, (x, y, z) => mix([0.14, 0.14, 0.17], [0.05, 0.05, 0.07],
-        THREE.MathUtils.clamp((y - 0.07) / 0.6, 0, 1)));
-      const band = new THREE.CylinderGeometry(0.425, 0.425, 0.13, 14).toNonIndexed();
-      band.translate(0, 0.135, 0);
-      paint(band, () => [0.78, 0.14, 0.2]);
-      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67, w: 1.12 });
-    }
-    { // party cone with pompom (height segments + flat facets = real stripes)
-      const cone = new THREE.ConeGeometry(0.42, 0.82, 12, 6).toNonIndexed();
-      cone.translate(0, 0.41, 0);
-      paintFlat(cone, (x, y, z) => {
-        if (y > 0.7) return [1.0, 0.85, 0.25];
-        return Math.floor(y / 0.15) % 2 ? [0.95, 0.3, 0.55] : [0.25, 0.8, 0.9];
-      });
-      const pom = new THREE.SphereGeometry(0.13, 8, 6).toNonIndexed();
-      pom.translate(0, 0.88, 0);
-      paint(pom, () => [1, 0.85, 0.25]);
-      defs.push({ geo: mergeParts([cone, pom]), h: 1.0, w: 0.84 });
-    }
-    { // sailor cap
-      const dome = new THREE.SphereGeometry(0.46, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).toNonIndexed();
-      dome.scale(1, 0.62, 1);
-      dome.translate(0, 0.02, 0);
-      paint(dome, () => [0.95, 0.96, 0.98]);
-      const band = new THREE.CylinderGeometry(0.47, 0.47, 0.1, 12).toNonIndexed();
-      band.translate(0, 0.05, 0);
-      paint(band, () => [0.13, 0.2, 0.5]);
-      defs.push({ geo: mergeParts([dome, band]), h: 0.31, w: 0.94 });
-    }
-    return defs;
-  }
-
-  const hatTypes = buildHats();
-
-  function addHat(f, hatIdx) {
-    const cfg = species[f.si].cfg;
-    const t = hatTypes[hatIdx];
-    const mesh = new THREE.Mesh(t.geo, hatMat);
-    // Hats must read on phones: ≥ ~0.9 world units tall, up to ~35% of body
-    // length, and never wider than half the fish (per-hat width cap t.w).
-    const bodyLen = 2 * cfg.bz;
-    const targetH = THREE.MathUtils.clamp(bodyLen * 0.35, 0.9, 2.2);
-    const s = THREE.MathUtils.clamp(Math.min(targetH / t.h, (bodyLen * 0.5) / t.w), 0.25, 8);
-    mesh.scale.setScalar(s);
-    // perch on the head (just behind the eyes), base sunk into the body so
-    // it reads as worn rather than floating
-    const y0 = cfg.by * 0.78;
-    mesh.position.set(0, y0, cfg.bz * 0.58);
-    const tx = rand(-0.05, 0.1), tz = rand(-0.09, 0.09);
-    mesh.rotation.set(tx, rand(-0.3, 0.3), tz);
-    mesh.name = 'hat';
-    f.root.add(mesh);
-    f.hat = { mesh, y0, tx, tz, s, ph: rand(0, Math.PI * 2) };
-  }
-
   // ------------------------------------------------------------------ scene
   const group = new THREE.Group();
   group.name = 'fish-system';
@@ -650,7 +582,6 @@ export function createFishSystem(scene) {
       tail: root.getObjectByName('tail'),
       pecL: root.getObjectByName('pecL'),
       pecR: root.getObjectByName('pecR'),
-      hat: null,
       pos: new THREE.Vector3(
         rand(SWIM.x0 + 2, SWIM.x1 - 2),
         rand(Math.max(cfg.y0, SAND_CLEAR + 0.5), cfg.y1 - 0.5),
@@ -684,16 +615,6 @@ export function createFishSystem(scene) {
   // default population: 36 fish via per-species quotas
   for (let i = 0; i < species.length; i++) {
     for (let j = 0; j < species[i].cfg.quota; j++) spawnFish(i);
-  }
-
-  // Hat-wearers: one or two per species (9 total) so somebody always shows
-  // a cap — incl. the bottom-dwelling cory where eyes are near the sand.
-  const hatPlan = [
-    [0, 0], [0, 1], [1, 1], [2, 2], [3, 2], [4, 0], [5, 1], [6, 2], [7, 1],
-  ]; // [species, hat]
-  for (const [si, hi] of hatPlan) {
-    const f = fishes.find((g) => g.si === si);
-    if (f) addHat(f, hi);
   }
 
   // ------------------------------------------------------------------- food
@@ -902,13 +823,6 @@ export function createFishSystem(scene) {
       f.pecR.rotation.z = fl;
       f.pecL.rotation.z = -fl;
     }
-    // hats bob and wobble gently with the swim motion
-    if (f.hat) {
-      const h = f.hat;
-      h.mesh.position.y = h.y0 + Math.sin(t * 2.2 + h.ph) * 0.05 * h.s;
-      h.mesh.rotation.z = h.tz + Math.sin(t * 1.8 + h.ph * 1.3) * 0.05;
-      h.mesh.rotation.x = h.tx + Math.sin(t * 2.5 + h.ph) * 0.03;
-    }
   }
 
   function update(dt, elapsed) {
@@ -945,8 +859,6 @@ export function createFishSystem(scene) {
       sp.mat.dispose();
       sp.finMat.dispose();
     }
-    for (const h of hatTypes) h.geo.dispose();
-    hatMat.dispose();
     pelletGeo.dispose();
     pelletMat.dispose();
     fishes.length = 0;

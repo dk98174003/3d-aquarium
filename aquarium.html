@@ -7,6 +7,13 @@
 <style>
   html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #04121f; }
   #scene { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #atmosphere {
+    position: fixed; inset: 0; z-index: 2; pointer-events: none;
+    background:
+      radial-gradient(ellipse at 50% 44%, transparent 44%, rgba(0, 7, 18, 0.20) 100%),
+      linear-gradient(120deg, rgba(190, 240, 255, 0.035) 0%, transparent 30%,
+        transparent 72%, rgba(160, 230, 255, 0.025) 100%);
+  }
   #loading { position: fixed; inset: 0; z-index: 99; display: flex; flex-direction: column; gap: 12px;
              align-items: center; justify-content: center; color: #9fd3ff;
              font: 500 16px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -32,6 +39,7 @@
 <body>
 <div id="loading"><div class="spin"></div><div>Loader aquarium …</div></div>
 <canvas id="scene"></canvas>
+<div id="atmosphere" aria-hidden="true"></div>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -41,8 +49,9 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 //
 // Everything is generated in code: bodies from scaled spheres, fins from
 // triangle fans, colouring via per-vertex colours, motion via boids +
-// wandering steering, plus a feeding system with sinking pellets and a
-// handful of fish wearing tiny procedural hats ("små kapper").
+// wandering steering, plus a feeding system with sinking pellets.
+// Fish are intentionally free of costumes: the aquarium keeps the focus on
+// natural shapes, colour and movement.
 // Model convention: nose points toward +Z, tail toward -Z.
 // The only dependency is the shared three.js module provided by index.html.
 
@@ -589,75 +598,6 @@ function createFishSystem(scene) {
   const species = SPECCFG.map(makeSpecies);
   const schoolLists = species.map((sp) => (sp.cfg.school ? [] : null));
 
-  // ------------------------------------------------------------------ hats
-  // Tiny procedural hats ("små kapper"): mini top hat, party cone, sailor
-  // cap. Shared geometries + one material; cloned meshes parented to the
-  // fish root so they follow orientation and bob with the swim motion.
-  const hatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.3 });
-
-  function buildHats() {
-    const defs = [];
-    { // mini top hat
-      const brim = new THREE.CylinderGeometry(0.5, 0.56, 0.07, 14).toNonIndexed();
-      brim.translate(0, 0.035, 0);
-      paint(brim, () => [0.1, 0.1, 0.12]);
-      const crown = new THREE.CylinderGeometry(0.36, 0.41, 0.6, 14).toNonIndexed();
-      crown.translate(0, 0.37, 0);
-      paint(crown, (x, y, z) => mix([0.14, 0.14, 0.17], [0.05, 0.05, 0.07],
-        THREE.MathUtils.clamp((y - 0.07) / 0.6, 0, 1)));
-      const band = new THREE.CylinderGeometry(0.425, 0.425, 0.13, 14).toNonIndexed();
-      band.translate(0, 0.135, 0);
-      paint(band, () => [0.78, 0.14, 0.2]);
-      defs.push({ geo: mergeParts([brim, crown, band]), h: 0.67, w: 1.12 });
-    }
-    { // party cone with pompom (height segments + flat facets = real stripes)
-      const cone = new THREE.ConeGeometry(0.42, 0.82, 12, 6).toNonIndexed();
-      cone.translate(0, 0.41, 0);
-      paintFlat(cone, (x, y, z) => {
-        if (y > 0.7) return [1.0, 0.85, 0.25];
-        return Math.floor(y / 0.15) % 2 ? [0.95, 0.3, 0.55] : [0.25, 0.8, 0.9];
-      });
-      const pom = new THREE.SphereGeometry(0.13, 8, 6).toNonIndexed();
-      pom.translate(0, 0.88, 0);
-      paint(pom, () => [1, 0.85, 0.25]);
-      defs.push({ geo: mergeParts([cone, pom]), h: 1.0, w: 0.84 });
-    }
-    { // sailor cap
-      const dome = new THREE.SphereGeometry(0.46, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).toNonIndexed();
-      dome.scale(1, 0.62, 1);
-      dome.translate(0, 0.02, 0);
-      paint(dome, () => [0.95, 0.96, 0.98]);
-      const band = new THREE.CylinderGeometry(0.47, 0.47, 0.1, 12).toNonIndexed();
-      band.translate(0, 0.05, 0);
-      paint(band, () => [0.13, 0.2, 0.5]);
-      defs.push({ geo: mergeParts([dome, band]), h: 0.31, w: 0.94 });
-    }
-    return defs;
-  }
-
-  const hatTypes = buildHats();
-
-  function addHat(f, hatIdx) {
-    const cfg = species[f.si].cfg;
-    const t = hatTypes[hatIdx];
-    const mesh = new THREE.Mesh(t.geo, hatMat);
-    // Hats must read on phones: ≥ ~0.9 world units tall, up to ~35% of body
-    // length, and never wider than half the fish (per-hat width cap t.w).
-    const bodyLen = 2 * cfg.bz;
-    const targetH = THREE.MathUtils.clamp(bodyLen * 0.35, 0.9, 2.2);
-    const s = THREE.MathUtils.clamp(Math.min(targetH / t.h, (bodyLen * 0.5) / t.w), 0.25, 8);
-    mesh.scale.setScalar(s);
-    // perch on the head (just behind the eyes), base sunk into the body so
-    // it reads as worn rather than floating
-    const y0 = cfg.by * 0.78;
-    mesh.position.set(0, y0, cfg.bz * 0.58);
-    const tx = rand(-0.05, 0.1), tz = rand(-0.09, 0.09);
-    mesh.rotation.set(tx, rand(-0.3, 0.3), tz);
-    mesh.name = 'hat';
-    f.root.add(mesh);
-    f.hat = { mesh, y0, tx, tz, s, ph: rand(0, Math.PI * 2) };
-  }
-
   // ------------------------------------------------------------------ scene
   const group = new THREE.Group();
   group.name = 'fish-system';
@@ -688,7 +628,6 @@ function createFishSystem(scene) {
       tail: root.getObjectByName('tail'),
       pecL: root.getObjectByName('pecL'),
       pecR: root.getObjectByName('pecR'),
-      hat: null,
       pos: new THREE.Vector3(
         rand(SWIM.x0 + 2, SWIM.x1 - 2),
         rand(Math.max(cfg.y0, SAND_CLEAR + 0.5), cfg.y1 - 0.5),
@@ -722,16 +661,6 @@ function createFishSystem(scene) {
   // default population: 36 fish via per-species quotas
   for (let i = 0; i < species.length; i++) {
     for (let j = 0; j < species[i].cfg.quota; j++) spawnFish(i);
-  }
-
-  // Hat-wearers: one or two per species (9 total) so somebody always shows
-  // a cap — incl. the bottom-dwelling cory where eyes are near the sand.
-  const hatPlan = [
-    [0, 0], [0, 1], [1, 1], [2, 2], [3, 2], [4, 0], [5, 1], [6, 2], [7, 1],
-  ]; // [species, hat]
-  for (const [si, hi] of hatPlan) {
-    const f = fishes.find((g) => g.si === si);
-    if (f) addHat(f, hi);
   }
 
   // ------------------------------------------------------------------- food
@@ -940,13 +869,6 @@ function createFishSystem(scene) {
       f.pecR.rotation.z = fl;
       f.pecL.rotation.z = -fl;
     }
-    // hats bob and wobble gently with the swim motion
-    if (f.hat) {
-      const h = f.hat;
-      h.mesh.position.y = h.y0 + Math.sin(t * 2.2 + h.ph) * 0.05 * h.s;
-      h.mesh.rotation.z = h.tz + Math.sin(t * 1.8 + h.ph * 1.3) * 0.05;
-      h.mesh.rotation.x = h.tx + Math.sin(t * 2.5 + h.ph) * 0.03;
-    }
   }
 
   function update(dt, elapsed) {
@@ -983,8 +905,6 @@ function createFishSystem(scene) {
       sp.mat.dispose();
       sp.finMat.dispose();
     }
-    for (const h of hatTypes) h.geo.dispose();
-    hatMat.dispose();
     pelletGeo.dispose();
     pelletMat.dispose();
     fishes.length = 0;
@@ -1118,12 +1038,12 @@ function buildEnvironment(scene) {
   // ------------------------------------------------------------- materials
   const matSand = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   const matGlass = new THREE.MeshPhongMaterial({
-    color: 0x9fd8ef, transparent: true, opacity: 0.09, side: THREE.DoubleSide,
-    depthWrite: false, shininess: 100, specular: 0x2e4a5a,
+    color: 0x9fd8ef, transparent: true, opacity: 0.12, side: THREE.DoubleSide,
+    depthWrite: false, shininess: 120, specular: 0x6fa8c0,
   });
-  const matFrame = new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.55, metalness: 0.35 });
-  const matCab = new THREE.MeshStandardMaterial({ color: 0x2a1c11, roughness: 0.85 });
-  const matCabTop = new THREE.MeshStandardMaterial({ color: 0x33241a, roughness: 0.75 });
+  const matFrame = new THREE.MeshStandardMaterial({ color: 0x1b2530, roughness: 0.48, metalness: 0.45 });
+  const matCab = new THREE.MeshStandardMaterial({ color: 0x3a281a, roughness: 0.82, emissive: 0x24160d, emissiveIntensity: 0.5 });
+  const matCabTop = new THREE.MeshStandardMaterial({ color: 0x45301f, roughness: 0.75, emissive: 0x2b1b10, emissiveIntensity: 0.35 });
   const matRockA = new THREE.MeshStandardMaterial({ color: 0x8b8680, roughness: 0.9 });
   const matRockB = new THREE.MeshStandardMaterial({ color: 0x7a6a55, roughness: 0.9 });
   const matDrift = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
@@ -1767,26 +1687,26 @@ function initEffects(scene, renderer, camera) {
 
   // ------------------------------------------------------------- mode targets
   const DAY = {
-    bg: new THREE.Color(0x0a3550),
-    fogColor: new THREE.Color(0x0b3a56),
-    fogDensity: 0.0075,
-    gradTop: new THREE.Color(0x1b6c96),
-    gradBottom: new THREE.Color(0x052a40),
-    hemiSky: new THREE.Color(0x8ec9e8),
-    hemiGround: new THREE.Color(0x30402e),
-    hemiIntensity: 0.9,
-    keyColor: new THREE.Color(0xfff1d6),
-    keyIntensity: 1.5,
-    fillIntensity: 0.35,
+    bg: new THREE.Color(0x082f49),
+    fogColor: new THREE.Color(0x0b3d58),
+    fogDensity: 0.0068,
+    gradTop: new THREE.Color(0x237fa6),
+    gradBottom: new THREE.Color(0x042b42),
+    hemiSky: new THREE.Color(0xa0d9ed),
+    hemiGround: new THREE.Color(0x29452f),
+    hemiIntensity: 1.0,
+    keyColor: new THREE.Color(0xffe8c4),
+    keyIntensity: 1.65,
+    fillIntensity: 0.42,
     lampIntensity: 0.0,
-    caustics: 0.11,
-    rays: 1.0,
+    caustics: 0.13,
+    rays: 0.85,
     water: 1.0,
-    waterDeep: new THREE.Color(0x0e5473),
-    waterGlint: new THREE.Color(0xeaffff),
+    waterDeep: new THREE.Color(0x0d5b78),
+    waterGlint: new THREE.Color(0xf0ffff),
     waterline: 0.60,
-    bubbles: 0.85,
-    snow: 0.30,
+    bubbles: 0.75,
+    snow: 0.36,
   };
 
   const NIGHT = {
@@ -1945,8 +1865,8 @@ function initEffects(scene, renderer, camera) {
     uniform vec3 uColor;
     varying vec2 vUv;
     void main() {
-      float edge = smoothstep(0.0, 0.38, vUv.x) * (1.0 - smoothstep(0.62, 1.0, vUv.x));
-      float fall = pow(vUv.y, 1.7); // brightest near the surface, fades to sand
+      float edge = smoothstep(0.0, 0.52, vUv.x) * (1.0 - smoothstep(0.48, 1.0, vUv.x));
+      float fall = pow(vUv.y, 1.9); // soft, diffused falloff toward the sand
       float a = edge * fall * uOpacity;
       gl_FragColor = vec4(uColor * a, 1.0);
       #include <tonemapping_fragment>
@@ -2230,7 +2150,7 @@ function initEffects(scene, renderer, camera) {
     { x: -26, z: -13 },
     { x: 24, z: 12 },
   ];
-  const BUBBLE_COUNT = 60;
+  const BUBBLE_COUNT = 84;
   const bubblePos = new Float32Array(BUBBLE_COUNT * 3);
   const bubbleSize = new Float32Array(BUBBLE_COUNT);
   const bubbleState = new Array(BUBBLE_COUNT);
@@ -2238,12 +2158,12 @@ function initEffects(scene, renderer, camera) {
   function respawnBubble(i, scatter) {
     const s = bubbleState[i];
     const e = EMITTERS[s.emitter];
-    s.speed = 1.5 + Math.random() * 1.5;
+    s.speed = 1.1 + Math.random() * 1.8;
     s.phase = Math.random() * Math.PI * 2;
     s.freq = 1.4 + Math.random() * 2.0;
-    s.amp = 0.5 + Math.random() * 1.3;
-    s.ox = (Math.random() - 0.5) * 1.8;
-    s.oz = (Math.random() - 0.5) * 1.8;
+    s.amp = 0.35 + Math.random() * 1.25;
+    s.ox = (Math.random() - 0.5) * 2.4;
+    s.oz = (Math.random() - 0.5) * 2.4;
     bubblePos[i * 3] = e.x + s.ox;
     bubblePos[i * 3 + 1] = scatter ? 1.0 + Math.random() * 30.0 : 0.9 + Math.random() * 0.5;
     bubblePos[i * 3 + 2] = e.z + s.oz;
@@ -2251,7 +2171,7 @@ function initEffects(scene, renderer, camera) {
 
   for (let i = 0; i < BUBBLE_COUNT; i++) {
     bubbleState[i] = { emitter: i % 2, speed: 2, phase: 0, freq: 2, amp: 1, ox: 0, oz: 0 };
-    bubbleSize[i] = 0.35 + Math.random() * 0.75;
+    bubbleSize[i] = 0.22 + Math.random() * 0.78;
     respawnBubble(i, true);
   }
 
@@ -2266,7 +2186,7 @@ function initEffects(scene, renderer, camera) {
   add(bubblePoints);
 
   // -------------------------------------------------------------- marine snow
-  const SNOW_COUNT = 250;
+  const SNOW_COUNT = 320;
   const snowPos = new Float32Array(SNOW_COUNT * 3);
   const snowSize = new Float32Array(SNOW_COUNT);
   const snowDrift = new Float32Array(SNOW_COUNT * 2);
@@ -2438,12 +2358,12 @@ function initUI(ctx) {
       }
 
       .aq-glass {
-        background: rgba(4, 18, 32, 0.55);
-        -webkit-backdrop-filter: blur(8px);
-        backdrop-filter: blur(8px);
-        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(3, 18, 32, 0.46);
+        -webkit-backdrop-filter: blur(14px) saturate(1.2);
+        backdrop-filter: blur(14px) saturate(1.2);
+        border: 1px solid rgba(175, 230, 255, 0.18);
         border-radius: 14px;
-        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 10px 36px rgba(0, 0, 0, 0.28), inset 0 1px rgba(255, 255, 255, 0.06);
       }
 
       /* Titellayout — øverst til venstre */
@@ -2646,7 +2566,7 @@ function initUI(ctx) {
   const titleHeading = document.createElement('h1');
   titleHeading.textContent = '🐠 3D Aquarium';
   const titleSub = document.createElement('p');
-  titleSub.textContent = 'Procedural undervandsverden';
+  titleSub.textContent = 'Et levende akvarium';
   title.append(titleHeading, titleSub);
   document.body.appendChild(title);
 
@@ -2726,6 +2646,13 @@ function initUI(ctx) {
     const collapsed = panel.classList.toggle('aq-collapsed');
     collapseBtn.setAttribute('aria-expanded', String(!collapsed));
   });
+
+  // På telefonen starter akvariet med et minimalt panel, så scenen ikke
+  // skjules af kontrollerne. ☰ åbner dem uden at ændre layoutet.
+  if (window.matchMedia('(max-width: 600px)').matches) {
+    panel.classList.add('aq-collapsed');
+    collapseBtn.setAttribute('aria-expanded', 'false');
+  }
 
   controls.append(feedBtn, sliderGroup, toggleBtn);
   panel.append(controls, collapseBtn);
@@ -2841,12 +2768,13 @@ try {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 1.18;
 
   const scene = new THREE.Scene();
 
-  const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 600);
-  camera.position.set(0, 20, 70);
+  const initialAspect = window.innerWidth / window.innerHeight;
+  const camera = new THREE.PerspectiveCamera(initialAspect < 0.8 ? 45 : 50, initialAspect, 0.1, 600);
+  camera.position.set(0, 20, initialAspect < 0.8 ? 70 : 72);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 14, 0);
@@ -2880,6 +2808,7 @@ try {
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
+    camera.fov = camera.aspect < 0.8 ? 45 : 50;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });

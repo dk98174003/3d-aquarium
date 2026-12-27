@@ -34,12 +34,12 @@ export function initUI(ctx) {
       }
 
       .aq-glass {
-        background: rgba(4, 18, 32, 0.55);
-        -webkit-backdrop-filter: blur(8px);
-        backdrop-filter: blur(8px);
-        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(3, 18, 32, 0.46);
+        -webkit-backdrop-filter: blur(14px) saturate(1.2);
+        backdrop-filter: blur(14px) saturate(1.2);
+        border: 1px solid rgba(175, 230, 255, 0.18);
         border-radius: 14px;
-        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 10px 36px rgba(0, 0, 0, 0.28), inset 0 1px rgba(255, 255, 255, 0.06);
       }
 
       /* Titellayout — øverst til venstre */
@@ -242,7 +242,7 @@ export function initUI(ctx) {
   const titleHeading = document.createElement('h1');
   titleHeading.textContent = '🐠 3D Aquarium';
   const titleSub = document.createElement('p');
-  titleSub.textContent = 'Procedural undervandsverden';
+  titleSub.textContent = 'Et levende akvarium';
   title.append(titleHeading, titleSub);
   document.body.appendChild(title);
 
@@ -322,6 +322,13 @@ export function initUI(ctx) {
     const collapsed = panel.classList.toggle('aq-collapsed');
     collapseBtn.setAttribute('aria-expanded', String(!collapsed));
   });
+
+  // På telefonen starter akvariet med et minimalt panel, så scenen ikke
+  // skjules af kontrollerne. ☰ åbner dem uden at ændre layoutet.
+  if (window.matchMedia('(max-width: 600px)').matches) {
+    panel.classList.add('aq-collapsed');
+    collapseBtn.setAttribute('aria-expanded', 'false');
+  }
 
   controls.append(feedBtn, sliderGroup, toggleBtn);
   panel.append(controls, collapseBtn);

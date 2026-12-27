@@ -13,12 +13,13 @@ try {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 1.18;
 
   const scene = new THREE.Scene();
 
-  const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 600);
-  camera.position.set(0, 20, 70);
+  const initialAspect = window.innerWidth / window.innerHeight;
+  const camera = new THREE.PerspectiveCamera(initialAspect < 0.8 ? 45 : 50, initialAspect, 0.1, 600);
+  camera.position.set(0, 20, initialAspect < 0.8 ? 70 : 72);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 14, 0);
@@ -52,6 +53,7 @@ try {
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
+    camera.fov = camera.aspect < 0.8 ? 45 : 50;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
