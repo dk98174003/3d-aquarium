@@ -489,7 +489,7 @@ export function buildEnvironment(scene) {
   vallisneria(-17.5, -14, 11, 15.5, true);
   vallisneria(-12, -14.2, 10, 14, false);
   // Central back-wall clumps are reserved for the sunken pirate ship.
-  vallisneria(9, -13.6, 11, 15, true);
+  vallisneria(11, -13.6, 11, 15, true);
   vallisneria(14.5, -14, 11.5, 16.5, true);
   vallisneria(20, -14.3, 9, 13, false);
   vallisneria(26.5, -14, 10, 14, false);
@@ -652,7 +652,7 @@ export function buildEnvironment(scene) {
   mossPatch(rockRefs[5]); // back-right rock
 
   // extra density for the existing species — layered, deterministic-ish spots
-  grassClump(-9, -12.3, 10, 7, 10, 0.9);
+  grassClump(-10.5, -12.3, 10, 7, 10, 0.9);
   grassClump(12, -12.6, 9, 6.5, 9.5, 0.9);
   grassClump(-27.5, -5, 8, 6, 8.5, 0.8);
   redBush(-15.5, -6.5, 1.0);
@@ -697,14 +697,17 @@ export function buildEnvironment(scene) {
   const pirateShip = new THREE.Group();
   const goldCoins = [];
   {
-    const hullWood = new THREE.MeshStandardMaterial({ color: 0x4b2d1c, roughness: 0.88, metalness: 0.05 });
-    const deckWood = new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.82, metalness: 0.04 });
-    const darkWood = new THREE.MeshStandardMaterial({ color: 0x2c1b12, roughness: 0.95 });
-    const sailCloth = new THREE.MeshStandardMaterial({ color: 0xd8d0b4, roughness: 1, side: THREE.DoubleSide });
+    const hullWood = new THREE.MeshStandardMaterial({ color: 0x6b3f24, roughness: 0.84, metalness: 0.05 });
+    const deckWood = new THREE.MeshStandardMaterial({ color: 0xb07a45, roughness: 0.78, metalness: 0.04 });
+    const plankWood = new THREE.MeshStandardMaterial({ color: 0x8f5a32, roughness: 0.86 });
+    const darkWood = new THREE.MeshStandardMaterial({ color: 0x321e14, roughness: 0.95 });
+    const sailCloth = new THREE.MeshStandardMaterial({ color: 0xeee4c8, roughness: 1, side: THREE.DoubleSide });
+    const sailPatch = new THREE.MeshStandardMaterial({ color: 0xc5b892, roughness: 1, side: THREE.DoubleSide });
     const flagCloth = new THREE.MeshStandardMaterial({ color: 0x171717, roughness: 1, side: THREE.DoubleSide });
-    const brass = new THREE.MeshStandardMaterial({ color: 0xb98a32, metalness: 0.65, roughness: 0.35 });
-    const black = new THREE.MeshStandardMaterial({ color: 0x111313, roughness: 0.8 });
-    const bone = new THREE.MeshStandardMaterial({ color: 0xf1e6c8, roughness: 0.85 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xc79a42, metalness: 0.65, roughness: 0.35 });
+    const black = new THREE.MeshStandardMaterial({ color: 0x111313, roughness: 0.8, side: THREE.DoubleSide });
+    const bone = new THREE.MeshStandardMaterial({ color: 0xf1e6c8, roughness: 0.85, side: THREE.DoubleSide });
+    const windowGlow = new THREE.MeshStandardMaterial({ color: 0x9fd8e8, emissive: 0x28566a, emissiveIntensity: 0.35, roughness: 0.35 });
     const gold = new THREE.MeshStandardMaterial({ color: 0xf4b400, metalness: 0.55, roughness: 0.24, emissive: 0x7a4800, emissiveIntensity: 0.45 });
     const goldLight = new THREE.MeshStandardMaterial({ color: 0xffe66a, metalness: 0.5, roughness: 0.2, emissive: 0x8a5a00, emissiveIntensity: 0.35 });
     const addPart = (parent, geometry, material, x, y, z, rx = 0, ry = 0, rz = 0) => {
@@ -718,72 +721,135 @@ export function buildEnvironment(scene) {
     // Extruded side profile gives the hull a proper bow, stern and sunken belly.
     const hullShape = new THREE.Shape();
     hullShape.moveTo(-6, 0);
+    hullShape.lineTo(-5.6, 1.2);
     hullShape.lineTo(-5, 2);
     hullShape.lineTo(4.8, 2);
+    hullShape.lineTo(5.8, 1.1);
     hullShape.lineTo(6, 0.4);
     hullShape.lineTo(4.2, -1.1);
     hullShape.lineTo(-4.2, -1.1);
     hullShape.closePath();
-    const hullGeo = new THREE.ExtrudeGeometry(hullShape, { depth: 3.6, bevelEnabled: false });
+    const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
+      depth: 3.6, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.08, bevelSegments: 1,
+    });
     hullGeo.translate(0, 0, -1.8);
     addPart(pirateShip, hullGeo, hullWood, 0, 0, 0);
     addPart(pirateShip, new THREE.BoxGeometry(9.8, 0.22, 3), deckWood, 0, 2.05, 0);
 
-    // A small captain's cabin and rails make the silhouette read as a ship.
+    // Individual deck planks and hull seams give the wood a readable, weathered finish.
+    for (let i = 0; i < 7; i++) {
+      const z = -1.35 + i * 0.45;
+      addPart(pirateShip, new THREE.BoxGeometry(9.5, 0.07, 0.38), i % 2 ? deckWood : plankWood, 0, 2.2, z);
+    }
+    const plankLengths = [11.2, 10.4, 9.6, 9.0];
+    for (const side of [-1, 1]) {
+      plankLengths.forEach((length, i) => {
+        addPart(pirateShip, new THREE.BoxGeometry(length, 0.045, 0.055), darkWood, 0, 0.1 + i * 0.55, side * 1.92);
+      });
+    }
+
+    // Captain's cabin with a door, framed windows and a raised roof on every side.
     addPart(pirateShip, new THREE.BoxGeometry(2.4, 1.4, 2.7), darkWood, -3.6, 2.8, 0);
     addPart(pirateShip, new THREE.BoxGeometry(2.7, 0.18, 3), deckWood, -3.6, 3.55, 0);
-    addPart(pirateShip, new THREE.BoxGeometry(0.65, 1, 0.08), hullWood, -3.6, 2.75, 1.39);
+    addPart(pirateShip, new THREE.BoxGeometry(2.9, 0.12, 3.2), hullWood, -3.6, 3.68, 0);
+    for (const side of [-1, 1]) {
+      addPart(pirateShip, new THREE.BoxGeometry(0.65, 1, 0.08), hullWood, -3.6, 2.75, side * 1.39);
+      addPart(pirateShip, new THREE.BoxGeometry(0.08, 0.08, 0.06), brass, -3.35, 2.7, side * 1.45);
+      for (const x of [-4.35, -2.85]) {
+        const ry = side === 1 ? 0 : Math.PI;
+        addPart(pirateShip, new THREE.CircleGeometry(0.18, 12), windowGlow, x, 2.95, side * 1.43, 0, ry, 0);
+        addPart(pirateShip, new THREE.TorusGeometry(0.22, 0.035, 6, 16), brass, x, 2.95, side * 1.46, 0, ry, 0);
+      }
+    }
+    for (const side of [-1, 1]) {
+      const x = -3.6 + side * 1.22;
+      const ry = side === 1 ? Math.PI / 2 : -Math.PI / 2;
+      addPart(pirateShip, new THREE.CircleGeometry(0.22, 12), windowGlow, x + side * 0.02, 2.9, 0, 0, ry, 0);
+      addPart(pirateShip, new THREE.TorusGeometry(0.25, 0.035, 6, 16), brass, x + side * 0.03, 2.9, 0, 0, ry, 0);
+    }
+
+    // Rails and posts frame the deck and make the silhouette read as a ship.
     for (const side of [-1, 1]) {
       addPart(pirateShip, new THREE.BoxGeometry(9.5, 0.16, 0.16), deckWood, 0, 3, side * 1.55);
+      addPart(pirateShip, new THREE.BoxGeometry(9.5, 0.1, 0.1), darkWood, 0, 2.55, side * 1.55);
       for (const x of [-4, -2, 0, 2, 4]) {
         addPart(pirateShip, new THREE.BoxGeometry(0.14, 1, 0.14), darkWood, x, 2.5, side * 1.55);
       }
     }
 
-    // Portholes and cannons face the default camera (positive z).
-    for (const x of [-1.8, 0.8, 3.2]) {
-      addPart(pirateShip, new THREE.CircleGeometry(0.32, 12), black, x, 0.75, 1.83);
-      addPart(pirateShip, new THREE.TorusGeometry(0.38, 0.055, 6, 16), brass, x, 0.75, 1.86);
-    }
-    for (const x of [-2.4, 2.2]) {
-      addPart(pirateShip, new THREE.CylinderGeometry(0.18, 0.22, 1.1, 8), black, x, 0.55, 2.15, Math.PI / 2, 0, 0);
+    // Portholes, cannons and brass muzzles are detailed on both sides of the hull.
+    for (const side of [-1, 1]) {
+      const ry = side === 1 ? 0 : Math.PI;
+      for (const x of [-1.8, 0.8, 3.2]) {
+        addPart(pirateShip, new THREE.CircleGeometry(0.32, 16), black, x, 0.75, side * 1.94, 0, ry, 0);
+        addPart(pirateShip, new THREE.TorusGeometry(0.38, 0.055, 6, 16), brass, x, 0.75, side * 1.98, 0, ry, 0);
+      }
+      for (const x of [-2.4, 2.2]) {
+        addPart(pirateShip, new THREE.CylinderGeometry(0.18, 0.22, 1.1, 10), black, x, 0.55, side * 2.2, Math.PI / 2, 0, 0);
+        addPart(pirateShip, new THREE.TorusGeometry(0.22, 0.045, 6, 12), brass, x, 0.55, side * 2.78);
+      }
     }
 
-    // Broken mast, yard and a torn sail. The flag carries a simple skull emblem.
+    // Deck cargo adds a few familiar pirate-ship shapes without hiding the sail.
+    addPart(pirateShip, new THREE.CylinderGeometry(0.42, 0.48, 0.85, 12), darkWood, 2.7, 2.65, 0);
+    for (const y of [2.35, 2.95]) {
+      addPart(pirateShip, new THREE.TorusGeometry(0.44, 0.045, 6, 16), brass, 2.7, y, 0, Math.PI / 2, 0, 0);
+    }
+    addPart(pirateShip, new THREE.BoxGeometry(0.85, 0.75, 0.85), deckWood, -1.4, 2.55, 0.2);
+    addPart(pirateShip, new THREE.BoxGeometry(0.9, 0.08, 0.08), darkWood, -1.4, 2.55, 0.65);
+    addPart(pirateShip, new THREE.BoxGeometry(0.08, 0.08, 0.9), darkWood, -1.4, 2.55, 0.2);
+
+    // Broken mast, yard and a large torn sail with a clear skull emblem.
     const mast = new THREE.Group();
     mast.name = 'broken-mast';
     mast.position.set(0, 2, 0);
     mast.rotation.z = -0.22;
     pirateShip.add(mast);
-    addPart(mast, new THREE.CylinderGeometry(0.13, 0.22, 7.2, 8), darkWood, 0, 3.6, 0);
-    addPart(mast, new THREE.CylinderGeometry(0.08, 0.08, 6.4, 6), darkWood, 0, 6, 0, 0, 0, Math.PI / 2);
+    addPart(mast, new THREE.CylinderGeometry(0.15, 0.24, 7.2, 10), darkWood, 0, 3.6, 0);
+    addPart(mast, new THREE.CylinderGeometry(0.09, 0.09, 7.2, 8), darkWood, 0, 6, 0, 0, 0, Math.PI / 2);
     const sailShape = new THREE.Shape();
-    sailShape.moveTo(-2.8, 1.5);
-    sailShape.lineTo(2.8, 1.5);
-    sailShape.lineTo(2.3, -1.2);
-    sailShape.lineTo(1.5, -0.65);
-    sailShape.lineTo(0.8, -1.55);
-    sailShape.lineTo(-0.2, -0.85);
-    sailShape.lineTo(-1.1, -1.45);
-    sailShape.lineTo(-2, -0.75);
-    sailShape.lineTo(-2.6, -1.1);
+    sailShape.moveTo(-3.1, 1.55);
+    sailShape.lineTo(3.1, 1.55);
+    sailShape.lineTo(2.75, -1.15);
+    sailShape.lineTo(1.9, -0.65);
+    sailShape.lineTo(1.1, -1.65);
+    sailShape.lineTo(0.25, -0.9);
+    sailShape.lineTo(-0.65, -1.55);
+    sailShape.lineTo(-1.45, -0.8);
+    sailShape.lineTo(-2.25, -1.35);
+    sailShape.lineTo(-2.85, -0.95);
     sailShape.closePath();
     addPart(mast, new THREE.ShapeGeometry(sailShape), sailCloth, 0, 4.5, 0.18);
+    // Contrasting patches and stitches make the sail look hand-made and weathered.
+    addPart(mast, new THREE.PlaneGeometry(0.75, 0.55), sailPatch, -1.9, 4.25, 0.22, 0, 0, 0.18);
+    addPart(mast, new THREE.PlaneGeometry(0.65, 0.45), sailPatch, 1.75, 5.0, 0.22, 0, 0, -0.12);
+    addPart(mast, new THREE.BoxGeometry(0.62, 0.025, 0.025), darkWood, -1.9, 4.25, 0.25, 0, 0, 0.18);
+    addPart(mast, new THREE.BoxGeometry(0.52, 0.025, 0.025), darkWood, 1.75, 5.0, 0.25, 0, 0, -0.12);
+    // Skull and crossbones on the sail remain readable from the default camera.
+    addPart(mast, new THREE.BoxGeometry(0.85, 0.07, 0.035), bone, 0, 4.65, 0.24, 0, 0, 0.65);
+    addPart(mast, new THREE.BoxGeometry(0.85, 0.07, 0.035), bone, 0, 4.65, 0.24, 0, 0, -0.65);
+    addPart(mast, new THREE.CircleGeometry(0.42, 16), bone, 0, 4.85, 0.26);
+    addPart(mast, new THREE.CircleGeometry(0.075, 10), black, -0.14, 4.9, 0.28);
+    addPart(mast, new THREE.CircleGeometry(0.075, 10), black, 0.14, 4.9, 0.28);
+    addPart(mast, new THREE.BoxGeometry(0.28, 0.1, 0.035), bone, 0, 4.58, 0.28);
+
     const flagShape = new THREE.Shape();
-    flagShape.moveTo(0, 0.55);
-    flagShape.lineTo(2.2, 0.45);
-    flagShape.lineTo(1.9, 0.1);
-    flagShape.lineTo(2.2, -0.2);
-    flagShape.lineTo(1.8, -0.6);
-    flagShape.lineTo(0, -0.5);
+    flagShape.moveTo(0, 0.65);
+    flagShape.lineTo(2.6, 0.55);
+    flagShape.lineTo(2.25, 0.15);
+    flagShape.lineTo(2.6, -0.2);
+    flagShape.lineTo(2.1, -0.7);
+    flagShape.lineTo(0, -0.6);
     flagShape.closePath();
     addPart(mast, new THREE.ShapeGeometry(flagShape), flagCloth, 0.1, 7, 0.12);
-    addPart(mast, new THREE.CircleGeometry(0.24, 12), bone, 1, 7, 0.17);
-    addPart(mast, new THREE.CircleGeometry(0.045, 8), black, 0.92, 7.05, 0.19);
-    addPart(mast, new THREE.CircleGeometry(0.045, 8), black, 1.08, 7.05, 0.19);
-    addPart(mast, new THREE.BoxGeometry(0.22, 0.1, 0.035), bone, 1, 6.82, 0.18);
-    addPart(mast, new THREE.BoxGeometry(0.7, 0.07, 0.035), bone, 1, 6.72, 0.18, 0, 0, 0.65);
-    addPart(mast, new THREE.BoxGeometry(0.7, 0.07, 0.035), bone, 1, 6.72, 0.18, 0, 0, -0.65);
+    addPart(mast, new THREE.BoxGeometry(0.65, 0.06, 0.035), bone, 1.15, 6.82, 0.15, 0, 0, 0.65);
+    addPart(mast, new THREE.BoxGeometry(0.65, 0.06, 0.035), bone, 1.15, 6.82, 0.15, 0, 0, -0.65);
+    addPart(mast, new THREE.CircleGeometry(0.3, 14), bone, 1.15, 7, 0.17);
+    addPart(mast, new THREE.CircleGeometry(0.055, 8), black, 1.03, 7.05, 0.19);
+    addPart(mast, new THREE.CircleGeometry(0.055, 8), black, 1.27, 7.05, 0.19);
+    addPart(mast, new THREE.BoxGeometry(0.22, 0.1, 0.035), bone, 1.15, 6.82, 0.18);
+    addPart(mast, new THREE.BoxGeometry(0.7, 0.07, 0.035), bone, 1.15, 6.72, 0.18, 0, 0, 0.65);
+    addPart(mast, new THREE.BoxGeometry(0.7, 0.07, 0.035), bone, 1.15, 6.72, 0.18, 0, 0, -0.65);
 
     // A snapped mast and loose planks lie on the sand beside the hull.
     addPart(pirateShip, new THREE.CylinderGeometry(0.14, 0.2, 4, 7), darkWood, 4.6, -0.25, 2.8, 0, 0, Math.PI / 2);
@@ -791,11 +857,14 @@ export function buildEnvironment(scene) {
     addPart(pirateShip, new THREE.BoxGeometry(1.8, 0.16, 0.4), darkWood, -1.8, -0.3, 3, 0, -0.4, -0.08);
     pirateShip.name = 'pirate-ship';
     pirateShip.userData.kind = 'pirate-ship';
+    const SHIP_SCALE = 1.4;
+    pirateShip.scale.setScalar(SHIP_SCALE);
     pirateShip.position.set(0, sandHeight(0, -13.5) + 0.9, -13.5);
     pirateShip.rotation.set(0.08, -0.08, -0.12);
     group.add(pirateShip);
 
-    // Exactly two gold coins, with raised rings and star emblems.
+    // Exactly two gold coins, each exactly 10 times smaller than before.
+    const COIN_SCALE = 0.1;
     const coinBaseGeo = new THREE.CylinderGeometry(0.85, 0.85, 0.16, 24);
     const coinRingGeo = new THREE.TorusGeometry(0.58, 0.065, 6, 24);
     const starShape = new THREE.Shape();
@@ -813,7 +882,9 @@ export function buildEnvironment(scene) {
       const coin = new THREE.Group();
       coin.name = `gold-coin-${goldCoins.length + 1}`;
       coin.userData.kind = 'gold-coin';
-      const clearance = 0.85 * Math.abs(Math.sin(tiltX)) + 0.08 * Math.abs(Math.cos(tiltX)) + 0.1;
+      coin.userData.sizeScale = COIN_SCALE;
+      coin.scale.setScalar(COIN_SCALE);
+      const clearance = COIN_SCALE * (0.85 * Math.abs(Math.sin(tiltX)) + 0.08 * Math.abs(Math.cos(tiltX)) + 0.1);
       coin.position.set(x, sandHeight(x, z) + clearance, z);
       coin.rotation.set(tiltX, ry, tiltZ);
       addPart(coin, coinBaseGeo, gold, 0, 0, 0);
