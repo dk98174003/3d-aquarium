@@ -863,8 +863,8 @@ export function buildEnvironment(scene) {
     pirateShip.rotation.set(0.08, -0.08, -0.12);
     group.add(pirateShip);
 
-    // Exactly two gold coins, each exactly 10 times smaller than before.
-    const COIN_SCALE = 0.1;
+    // Ten gold coins, each four times larger than the previous tiny version.
+    const COIN_SCALE = 0.4;
     const coinBaseGeo = new THREE.CylinderGeometry(0.85, 0.85, 0.16, 24);
     const coinRingGeo = new THREE.TorusGeometry(0.58, 0.065, 6, 24);
     const starShape = new THREE.Shape();
@@ -893,8 +893,16 @@ export function buildEnvironment(scene) {
       group.add(coin);
       goldCoins.push(coin);
     };
-    addCoin(-2.6, -8.6, 0.25, 1.25, 0.12);
-    addCoin(1.8, -7.9, -0.35, 0.55, -0.18);
+    addCoin(-5.0, -8.7, 0.25, 1.25, 0.12);
+    addCoin(-3.4, -7.7, -0.35, 0.55, -0.18);
+    addCoin(-1.7, -9.0, 0.8, 1.05, 0.08);
+    addCoin(0.2, -8.0, -0.6, 0.75, -0.12);
+    addCoin(2.0, -9.1, 0.15, 1.35, 0.18);
+    addCoin(4.0, -8.0, -0.9, 0.45, -0.15);
+    addCoin(-4.4, -6.5, 0.55, 0.9, 0.2);
+    addCoin(-1.4, -6.4, -0.2, 1.15, -0.1);
+    addCoin(1.6, -6.5, 0.95, 0.65, 0.16);
+    addCoin(4.6, -6.3, -0.45, 1.25, -0.2);
   }
 
   // ------------------------------------------------------------- API
